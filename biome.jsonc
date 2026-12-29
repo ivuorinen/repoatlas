@@ -1,0 +1,47 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  // dist is generated, and rumdl checks the Markdown files.
+  "files": { "includes": ["**", "!dist", "!**/*.md"] },
+  // The indent comes from .editorconfig. Biome does not read max_line_length there, so keep lineWidth the same.
+  "formatter": { "useEditorconfig": true, "lineWidth": 120, "bracketSameLine": true },
+  "javascript": { "formatter": { "quoteStyle": "single", "arrowParentheses": "asNeeded" } },
+  // "ignore" lets it break the line inside a label or a button, which can add a space to the page. Look at the result.
+  "html": {
+    "experimentalFullSupportEnabled": true,
+    "formatter": { "enabled": true, "whitespaceSensitivity": "ignore" }
+  },
+  // It would sort the imports, and their order is the order in which the modules run.
+  "assist": { "enabled": false },
+  "linter": {
+    "rules": {
+      "style": {
+        // tsconfig.json checks every indexed access, so a ! says what the author knows.
+        "noNonNullAssertion": "off",
+        "useTemplate": "off",
+        "noDescendingSpecificity": "off"
+      },
+      "suspicious": {
+        "useIterableCallbackReturn": { "level": "error", "options": { "checkForEach": false } }
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["src/index.html"],
+      "linter": {
+        "rules": {
+          "a11y": {
+            // The custom elements have no role of their own, so they need these.
+            "noInteractiveElementToNoninteractiveRole": "off",
+            "useSemanticElements": "off",
+            // app.ts fills the headings before it shows them.
+            "useHeadingContent": "off",
+            // The address of the overview is #.
+            "useValidAnchor": "off"
+          }
+        }
+      }
+    }
+  ]
+}

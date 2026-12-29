@@ -1,0 +1,516 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <meta name="description" content="A portfolio of GitHub repositories, metrics, and lifecycle decisions.">
+    <meta http-equiv="Content-Security-Policy" content="{{CSP}}">
+    <meta name="theme-color" content="#101b2c">
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%233855da'/%3E%3Cpath d='M10.5 23V9H17a4.5 4.5 0 0 1 0 9h-6.5m6 0 5 5' fill='none' stroke='white' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+    <title>Repoatlas</title>
+    <style>
+    /*{{STYLE}}*/
+    </style>
+  </head>
+  <body>
+    <svg class="icon-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="i-overview" viewBox="0 0 24 24">
+        <rect x="3" y="3" width="8" height="8" rx="2" />
+        <rect x="14" y="3" width="7" height="5" rx="2" />
+        <rect x="14" y="11" width="7" height="10" rx="2" />
+        <rect x="3" y="14" width="8" height="7" rx="2" />
+      </symbol>
+      <symbol id="i-shield" viewBox="0 0 24 24">
+        <path d="M12 3 4.5 6v5.5c0 4.2 3.2 7.7 7.5 9.5 4.3-1.8 7.5-5.3 7.5-9.5V6L12 3Z" />
+        <path d="M8.5 12h7M12 8.5v7" />
+      </symbol>
+      <symbol id="i-review" viewBox="0 0 24 24"><path d="M9 3h6v4H9zM15 5h4v16H5V5h4M9 14l2 2 4-4" /></symbol>
+      <symbol id="i-archive" viewBox="0 0 24 24"><path d="M4 7h16v13H4zM3 4h18v3H3zM9 11h6" /></symbol>
+      <symbol id="i-repo" viewBox="0 0 24 24"><path d="M5 4h10l4 4v12H5zM15 4v5h4M8 13h8M8 16h6" /></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 17v3h16v-3" /></symbol>
+      <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 7h12M8 12h12M8 17h12M4 7h.01M4 12h.01M4 17h.01" /></symbol>
+      <symbol id="i-alert" viewBox="0 0 24 24">
+        <path d="M12 9v4m0 3h.01M10.3 4.8 3.8 16a2 2 0 0 0 1.7 3h13a2 2 0 0 0 1.7-3L13.7 4.8a2 2 0 0 0-3.4 0Z" />
+      </symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24">
+        <path d="M20 7v5h-5M4 17v-5h5" />
+        <path d="M5.5 9a7 7 0 0 1 12-2L20 12M4 12l2.5 5a7 7 0 0 0 12-2" />
+      </symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24">
+        <circle cx="10.8" cy="10.8" r="6.8" />
+        <path d="m16 16 4 4" />
+      </symbol>
+      <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4m0 0L8 8m4-4 4 4M4 15v4h16v-4" /></symbol>
+      <symbol id="i-edit" viewBox="0 0 24 24">
+        <path d="m14 5 5 5M4 20l4-.8L19 8a2.1 2.1 0 0 0-3-3L5 16l-1 4Z" />
+      </symbol>
+      <symbol id="i-globe" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M3 12h18M12 3c3 3 3.5 6 3.5 9S15 18 12 21c-3-3-3.5-6-3.5-9S9 6 12 3Z" />
+      </symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24">
+        <rect x="5" y="11" width="14" height="10" rx="2" />
+        <path d="M8 11V7.5a4 4 0 0 1 8 0V11" />
+      </symbol>
+      <symbol id="i-building" viewBox="0 0 24 24">
+        <path d="M5 21V4h14v17M3 21h18M9 8h2m2 0h2M9 12h2m2 0h2M10 21v-4h4v4" />
+      </symbol>
+      <symbol id="i-fork" viewBox="0 0 24 24">
+        <circle cx="6" cy="5" r="2.2" />
+        <circle cx="18" cy="5" r="2.2" />
+        <circle cx="12" cy="19" r="2.2" />
+        <path d="M6 7.2V9a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7.2M12 12v4.8" />
+      </symbol>
+      <symbol id="i-template" viewBox="0 0 24 24"><path d="M4 4h16v5H4zM4 13h7v7H4zM15 13h5v7h-5z" /></symbol>
+      <symbol id="i-mirror" viewBox="0 0 24 24"><path d="M12 3v18M8 7 3 17h5zM16 7l5 10h-5z" /></symbol>
+      <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 13v6H4V5h6" /></symbol>
+      <symbol id="i-key" viewBox="0 0 24 24">
+        <circle cx="8" cy="9" r="4" />
+        <path d="m11 12 8 8m-3-3 3-3m-6 0 3-3" />
+      </symbol>
+      <symbol id="i-help" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M9.3 9.3a2.7 2.7 0 1 1 4 2.4c-.9.5-1.3 1-1.3 2m0 3h.01" />
+      </symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 7v5l3 2" />
+      </symbol>
+      <symbol id="i-users" viewBox="0 0 24 24">
+        <circle cx="9" cy="8" r="3.5" />
+        <path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.2a6.5 6.5 0 0 1 3.5 5.8" />
+      </symbol>
+      <symbol id="i-package" viewBox="0 0 24 24">
+        <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3ZM4 7.5l8 4.5 8-4.5M12 12v9" />
+      </symbol>
+      <symbol id="i-bell" viewBox="0 0 24 24">
+        <path d="M6 10a6 6 0 0 1 12 0c0 5 2 7 2 7H4s2-2 2-7ZM10 20.5h4" />
+      </symbol>
+      <symbol id="i-info" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 11v5m0-8h.01" />
+      </symbol>
+    </svg>
+    <header class="topbar" data-fit="full">
+      <a class="brand" href="#">
+        <span class="brand-mark" aria-hidden="true">R</span>
+        <span class="brand-title">repoatlas</span>
+      </a>
+      <nav class="nav-list" aria-label="Main navigation">
+        <a class="nav-item" href="#" data-view="overview">
+          <svg class="icon" aria-hidden="true"><use href="#i-overview" /></svg>
+          <span class="nav-label">Overview</span>
+          <span class="nav-count" id="countAll">0</span>
+        </a>
+        <a class="nav-item" href="#view/maintenance" data-view="maintenance">
+          <svg class="icon" aria-hidden="true"><use href="#i-shield" /></svg>
+          <span class="nav-label">Needs maintenance</span>
+          <span class="nav-count" id="countMaintenance">0</span>
+        </a>
+        <a class="nav-item" href="#view/archive" data-view="archive">
+          <svg class="icon" aria-hidden="true"><use href="#i-review" /></svg>
+          <span class="nav-label">Archive review</span>
+          <span class="nav-count" id="countArchive">0</span>
+        </a>
+        <a class="nav-item" href="#view/archived" data-view="archived">
+          <svg class="icon" aria-hidden="true"><use href="#i-archive" /></svg>
+          <span class="nav-label">Archived</span>
+          <span class="nav-count" id="countArchived">0</span>
+        </a>
+        <a class="nav-item" href="#view/unavailable" data-view="unavailable" id="unavailableNav" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-info" /></svg>
+          <span class="nav-label">Unavailable</span>
+          <span class="nav-count" id="countUnavailable">0</span>
+        </a>
+      </nav>
+      <div class="top-actions">
+        <button type="button" class="icon-button" id="connectionButton">
+          <svg class="icon" aria-hidden="true"><use href="#i-key" /></svg>
+          <span class="tip">GitHub connection</span>
+        </button>
+        <button type="button" class="icon-button" id="noticesButton" popovertarget="notices">
+          <svg class="icon" aria-hidden="true"><use href="#i-bell" /></svg>
+          <span class="notice-count" id="noticesCount" aria-hidden="true" hidden></span>
+          <span class="tip" id="noticesTip">Notifications</span>
+        </button>
+        <button type="button" class="icon-button" id="refreshAll" data-action="refreshAll">
+          <svg class="icon" aria-hidden="true"><use href="#i-refresh" /></svg>
+          <span class="tip">Refresh all repositories</span>
+        </button>
+        <button type="button" class="icon-button button-primary" id="addButton">
+          <svg class="icon" aria-hidden="true"><use href="#i-plus" /></svg>
+          <span class="tip">Add repository</span>
+        </button>
+        <a class="icon-button" href="#help" data-view="help">
+          <svg class="icon" aria-hidden="true"><use href="#i-help" /></svg>
+          <span class="tip">Help</span>
+        </a>
+      </div>
+      <sync-progress id="progress">
+        <progress aria-label="Progress"></progress>
+        <b role="status"></b>
+        <span></span>
+      </sync-progress>
+    </header>
+    <!-- After the bar, because the browser sends Tab from the button to what follows it here. -->
+    <notice-list id="notices" popover role="region" aria-labelledby="noticesTitle">
+      <div class="notices-head">
+        <h2 id="noticesTitle" tabindex="-1">Notifications</h2>
+        <button
+          type="button"
+          class="modal-close"
+          popovertarget="notices"
+          popovertargetaction="hide"
+          aria-label="Close notifications">
+          ×
+        </button>
+        <button type="button" class="button button-quiet button-small" id="retryAll" data-action="retryAll" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-refresh" /></svg>
+          Retry all failed
+        </button>
+        <button type="button" class="button button-quiet button-small" id="readAll" hidden>Mark all as read</button>
+      </div>
+      <p class="notices-empty">No notifications yet.</p>
+      <ul></ul>
+    </notice-list>
+    <main>
+      <header class="page-head">
+        <div class="eyebrow" id="eyebrow">Repoatlas / overview</div>
+        <h1 class="page-title" id="pageTitle">Repository portfolio</h1>
+        <p class="subline" id="pageSubtitle">A view of project health, usage, and upcoming decisions.</p>
+      </header>
+      <div class="data-banner" id="demoBanner" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#i-info" /></svg>
+        <div>
+          <b>Example data is shown.</b> These figures are fictional. Add your repositories or clear the examples.
+        </div>
+        <button type="button" id="clearDemo">Clear examples</button>
+        <button type="button" id="demoImport">Import from GitHub</button>
+      </div>
+      <div class="data-banner" id="syncBanner" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#i-repo" /></svg>
+        <div>
+          <b>GitHub repository sync</b>
+          <div id="syncDetail" role="status"></div>
+        </div>
+        <button type="button" class="button button-small" id="syncButton" data-action="sync">
+          <svg class="icon" aria-hidden="true"><use href="#i-refresh" /></svg>
+          <span id="syncLabel">Import repositories</span>
+        </button>
+        <button type="button" class="toast-close" id="closeSync" aria-label="Dismiss">×</button>
+      </div>
+      <div id="listView">
+        <summary-cards class="summary-grid" id="summary" role="region" aria-label="Summary"></summary-cards>
+        <section class="view-intro" id="viewIntro" aria-labelledby="introTitle" hidden>
+          <div>
+            <h2 id="introTitle"></h2>
+            <p id="introText"></p>
+          </div>
+          <button type="button" class="toast-close" id="closeIntro" aria-label="Dismiss introduction">×</button>
+        </section>
+        <div class="section-row">
+          <div>
+            <h2 class="section-heading" id="listHeading" tabindex="-1">All repositories</h2>
+            <p class="section-hint" id="listHint"></p>
+          </div>
+          <div class="section-actions">
+            <button type="button" class="button button-quiet button-small" id="importButton" data-action="importJson">
+              <svg class="icon" aria-hidden="true"><use href="#i-upload" /></svg>
+              Import JSON
+            </button>
+            <button type="button" class="button button-quiet button-small" id="exportButton">
+              <svg class="icon" aria-hidden="true"><use href="#i-download" /></svg>
+              Export JSON
+            </button>
+          </div>
+          <input id="importFile" type="file" accept="application/json,.json" hidden>
+        </div>
+        <section aria-label="Repositories">
+          <div class="toolbar">
+            <div class="search-wrap">
+              <svg class="icon" aria-hidden="true"><use href="#i-search" /></svg>
+              <input
+                class="search-input"
+                id="searchInput"
+                type="search"
+                placeholder="Search names or notes"
+                aria-label="Search repositories">
+            </div>
+            <select class="select" id="decisionFilter" aria-label="Filter by decision">
+              <option value="">All decisions</option>
+              <option>KEEP</option>
+              <option>MAINTAIN</option>
+              <option>FOCUS</option>
+              <option>ARCHIVE</option>
+            </select>
+            <select class="select" id="healthFilter" aria-label="Filter by status">
+              <option value="">All statuses</option>
+              <option value="attention">Needs attention</option>
+              <option value="security">Security</option>
+              <option value="stale">Not updated in 180 days</option>
+              <option value="archive">Archive review</option>
+            </select>
+            <div class="toolbar-spacer"></div>
+            <select class="select" id="sortSelect" aria-label="Sort">
+              <option value="priority">Priority</option>
+              <option value="backlog">External work</option>
+              <option value="downloads">Registry downloads</option>
+              <option value="updated">Last updated</option>
+              <option value="name">Name A–Z</option>
+            </select>
+          </div>
+          <type-filter id="typeFilter" role="group" aria-label="Show repository types"></type-filter>
+          <repo-list class="table-wrap" id="repoList">
+            <table>
+              <thead>
+                <tr>
+                  <th>Repository</th>
+                  <th>Decision</th>
+                  <th>Registry / month</th>
+                  <th>Dependents</th>
+                  <th>Releases</th>
+                  <th>External work</th>
+                  <th>Status</th>
+                  <th>Updated</th>
+                  <th aria-label="Actions"></th>
+                </tr>
+              </thead>
+              <tbody id="repoRows"></tbody>
+            </table>
+          </repo-list>
+          <div class="empty" id="emptyState" hidden>
+            <div class="empty-icon">
+              <svg class="icon" aria-hidden="true"><use href="#i-repo" /></svg>
+            </div>
+            <h3 id="emptyTitle"></h3>
+            <p id="emptyText"></p>
+            <button type="button" class="button button-primary" id="emptyImport">Import from GitHub</button>
+            <button type="button" class="button" id="emptyAdd">Add a repository</button>
+          </div>
+        </section>
+      </div>
+      <repo-page id="repoPage" class="repo-page" hidden role="region" aria-labelledby="repoPageTitle"></repo-page>
+      <help-page id="helpPage" class="repo-page help-page" hidden></help-page>
+      <footer class="footer">
+        <span id="storageStatus">Data is saved automatically in this browser.</span>
+        <span id="connectionStatus">Not connected to GitHub.</span>
+      </footer>
+    </main>
+    <dialog id="repoDialog" aria-labelledby="dialogTitle">
+      <form id="repoForm">
+        <div class="modal-head">
+          <div>
+            <h2 id="dialogTitle">Add repository</h2>
+            <p id="dialogSubtitle"></p>
+          </div>
+          <button class="modal-close" type="button" id="closeDialog" aria-label="Close">×</button>
+        </div>
+        <div class="modal-body">
+          <input type="hidden" id="repoId">
+          <div class="form-grid">
+            <div class="field span-2">
+              <label for="repoSlug">GitHub repository</label>
+              <input id="repoSlug" required placeholder="owner/repository" autocomplete="off">
+              <span class="help">Enter owner/repo or a GitHub URL.</span>
+            </div>
+            <div class="field">
+              <label for="decision">Portfolio decision</label>
+              <select id="decision">
+                <option value="">Automatic recommendation</option>
+                <option>KEEP</option>
+                <option>MAINTAIN</option>
+                <option>FOCUS</option>
+                <option>ARCHIVE</option>
+              </select>
+              <span class="help" id="decisionExplanation"></span>
+            </div>
+            <div class="field">
+              <label for="priority">Priority</label>
+              <select id="priority">
+                <option value="1">1 · Low</option>
+                <option value="2">2 · Normal</option>
+                <option value="3" selected>3 · Important</option>
+                <option value="4">4 · High</option>
+                <option value="5">5 · Urgent</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="lifecycle">Lifecycle status</label>
+              <select id="lifecycle">
+                <option value="active">Active</option>
+                <option value="maintenance">Maintenance</option>
+                <option value="legacy">Legacy</option>
+                <option value="archive-review">Archive review</option>
+                <option value="archived">Archived</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="security">Security status</label>
+              <select id="security">
+                <option value="unknown">Not assessed</option>
+                <option value="good">No known actions</option>
+                <option value="attention">Action required</option>
+                <option value="blocked">Blocked / risk</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="registry">Registry</label>
+              <select id="registry">
+                <option value="none">No registry (detected automatically)</option>
+                <option value="npm">NPM</option>
+                <option value="packagist">Packagist</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="packageName">Registry package name</label>
+              <input id="packageName" placeholder="@scope/package">
+            </div>
+            <div class="form-section">Usage and releases</div>
+            <div class="field">
+              <label for="dependents">Dependents</label>
+              <input id="dependents" type="number" min="0" placeholder="Not provided">
+            </div>
+            <div class="field">
+              <label for="internalUsers">Internal users</label>
+              <input id="internalUsers" type="number" min="0" placeholder="Not provided">
+            </div>
+            <div class="field">
+              <label for="registryDownloads">Registry downloads / 30 days</label>
+              <input id="registryDownloads" type="number" min="0" placeholder="Not provided">
+            </div>
+            <div class="field">
+              <label for="releaseDownloads">Release asset downloads</label>
+              <input id="releaseDownloads" type="number" min="0" placeholder="Not provided">
+            </div>
+            <div class="field">
+              <label for="imageDownloads">Container image downloads</label>
+              <input id="imageDownloads" type="number" min="0" placeholder="Not provided">
+              <span class="help">All-time total from the GitHub package page.</span>
+            </div>
+            <div class="field">
+              <label for="openIssues">Open external issues</label>
+              <input id="openIssues" type="number" min="0" placeholder="Not provided">
+            </div>
+            <div class="field">
+              <label for="openPrs">Open external PRs</label>
+              <input id="openPrs" type="number" min="0" placeholder="Not provided">
+            </div>
+            <div class="field">
+              <label for="lastPush">Last push (any branch)</label>
+              <input id="lastPush" type="date">
+            </div>
+            <div class="field">
+              <label for="significantRelease">Latest significant release</label>
+              <input id="significantRelease" placeholder="v2.4 · 2026-03">
+            </div>
+            <div class="field span-2">
+              <label for="lifecycleNote">Lifecycle rationale</label>
+              <input id="lifecycleNote" placeholder="Why is this status being considered?">
+            </div>
+            <div class="field span-2">
+              <label for="notes">Notes</label>
+              <textarea id="notes" placeholder="Ownership, next steps, dependencies…"></textarea>
+            </div>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="button button-danger button-small" id="deleteRepo" hidden>
+            Remove from portfolio
+          </button>
+          <span class="spacer"></span>
+          <button type="button" class="button button-quiet" id="cancelDialog">Cancel</button>
+          <button type="button" class="button" id="refreshOne" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-refresh" /></svg>
+            Refresh from GitHub
+          </button>
+          <button type="submit" class="button button-primary">Save</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="connectionDialog" aria-labelledby="connectionTitle">
+      <form id="connectionForm">
+        <div class="modal-head">
+          <div>
+            <h2 id="connectionTitle">GitHub connection</h2>
+            <p>Import repositories and read their metrics</p>
+          </div>
+          <button class="modal-close" id="closeConnection" type="button" aria-label="Close">×</button>
+        </div>
+        <div class="modal-body connection-body">
+          <section id="withoutToken">
+            <h3>Without a token</h3>
+            <div class="field">
+              <label for="publicUser">GitHub user or organization</label>
+              <div class="field-row">
+                <input
+                  id="publicUser"
+                  form="publicForm"
+                  required
+                  autocomplete="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  placeholder="octocat">
+                <button type="submit" form="publicForm" class="button" data-action="importPublic">
+                  <svg class="icon" aria-hidden="true"><use href="#i-download" /></svg>
+                  Import
+                </button>
+              </div>
+            </div>
+            <p class="help">
+              Imports the public repositories with their types, stars and packages. Issues, PRs, releases, activity and
+              private repositories need a token.
+            </p>
+            <h3>With a token</h3>
+          </section>
+          <p>
+            Enter a fine-grained GitHub token. Select the repositories to monitor and grant read access to Contents,
+            Issues, and Pull requests. Metadata read is always included. No write access is needed.
+          </p>
+          <div class="field">
+            <label for="githubToken">GitHub token</label>
+            <input id="githubToken" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…">
+          </div>
+          <p class="help">
+            The token stays in memory and is never saved. It is sent directly to the GitHub API and removed when you
+            disconnect or reload the page.
+          </p>
+          <label class="check-field">
+            <input id="includeSecurity" type="checkbox"> Also refresh the number of Dependabot alerts
+          </label>
+          <p class="help">Requires Dependabot alerts read permission and alerts enabled on GitHub.</p>
+          <label class="check-field"><input id="includeCi" type="checkbox"> Also check main-branch CI status</label>
+          <p class="help">Requires Actions read permission.</p>
+          <label class="check-field">
+            <input id="autoSync" type="checkbox" checked> Automatically sync after the first import while connected
+          </label>
+          <p class="help">
+            Import covers repositories owned by the connected account and visible to the token. Unavailable entries are
+            moved out of the main list and retained for recovery.
+          </p>
+          <p id="connectionDetail" role="status"></p>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="button button-danger" id="disconnect" hidden>Disconnect</button>
+          <button type="button" class="button" id="syncNow" data-action="sync" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-refresh" /></svg>
+            Sync now
+          </button>
+          <span class="spacer"></span>
+          <button type="submit" class="button button-primary" id="connect" data-action="connect">
+            <svg class="icon" aria-hidden="true"><use href="#i-refresh" /></svg>
+            Connect
+          </button>
+        </div>
+      </form>
+      <form id="publicForm"></form>
+    </dialog>
+    <toast-list id="toast" role="region" aria-label="Notifications" aria-live="polite"></toast-list>
+    <script type="module">
+    /*{{SCRIPT}}*/
+    </script>
+  </body>
+</html>

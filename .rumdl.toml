@@ -1,0 +1,7 @@
+[global]
+editorconfig = true # Takes the line length and the list indent from .editorconfig.
+disable = ["MD009"] # .editorconfig allows spaces at the end of a line.
+cache = false
+
+[per-file-ignores]
+"CLAUDE.md" = ["MD041"] # Only imports AGENTS.md.

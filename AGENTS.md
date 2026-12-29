@@ -1,0 +1,114 @@
+# AGENTS.md
+
+This file provides guidance to AI coding agents, including Claude Code (claude.ai/code), when working with code in this repository.
+
+## Commands
+
+Node.js 24 or newer (CI runs 24 and 26), which runs the TypeScript sources directly. All packages are development tools; there are no production dependencies.
+
+```sh
+mise install                                 # install Node.js, rumdl and arbitre (mise.toml); optional
+npm ci --ignore-scripts                      # install the development tools; none of them needs its install script
+npm run build                                # regenerate dist/index.html from src/
+npm run types                                # generate the GraphQL types and type-check
+npm run format                               # format with Biome and apply its safe fixes
+npm run lint                                 # check the format and the rules of Biome
+npm run check                                # lint, types, then fail if dist/index.html is stale, then all tests (what CI runs)
+npm test                                     # all tests (node --test)
+node --test test/core.test.ts                # one test file
+node --test --test-name-pattern="paginates"  # tests whose name matches
+```
+
+`mise run lint` checks the tracked Markdown files with rumdl and the CI workflow with arbitre. CI runs it, too. Biome checks and formats TypeScript, CSS, HTML and JSON; `biome.jsonc` says why a rule is off. Turn a finding off there or with a `biome-ignore` comment only with a reason. After changing a version in `mise.toml`, run `mise lock` and commit `mise.lock`, too; `mise lock --bump node` moves Node.js to its newest releases.
+
+## Generated output is committed
+
+`dist/index.html` is the published artifact and is committed. After any change under `src/`, run `npm run build` and commit the regenerated file with the source change; `npm run check` fails otherwise.
+
+## Architecture
+
+A browser-only single-page app with no server. Portfolio data lives in IndexedDB (`src/store.ts`). All requests run in a Web Worker, which alone holds the GitHub token, in memory; the token is never saved, broadcast, or sent to npm, Packagist, deps.dev or raw.githubusercontent.com (tests enforce this).
+
+The page and the worker each have their own connection to the database. The worker saves results there, `BroadcastChannel` tells every tab, and the page reads and renders again. Job answers only sum up what happened and name what failed, except for `history`, whose numbers are shown once and not saved.
+
+Thirteen modules, layered strictly:
+
+- `src/core.ts`: pure data logic and the stored types, with no imports and no DOM. Normalization, decision recommendation and reconciliation, view filtering and sorting, the figures of each view, formatting. `limits` holds every number the rules use.
+- `src/notices.ts`: what the list of notifications contains: when a result replaces a failure, which failures share an entry, and what a retry runs. Pure and without imports. A rollback to an older build has to keep this file and `src/store.ts`, because browsers refuse an older database version.
+- `src/queries.ts`: the GraphQL documents. `gql.tada` derives their result types from the query text; it is imported with `import type` only, so nothing of it ships.
+- `src/registries.ts`: `createRegistries(fetcher, missing, again)` returns `{ known, manifests, detect, history }` for the npm registry and downloads API, Packagist, deps.dev, and the `package.json` and `composer.json` of public repositories on raw.githubusercontent.com. It never receives the token and sends no cookies and no redirects.
+- `src/store.ts`: `openStore(first)`, the only module that touches IndexedDB. `first` supplies the content of a new database and runs inside the transaction that creates it. The database has version 3; never lower the number, because browsers refuse to open a newer database with an older version. A new object store needs the next version and a step for `oldVersion`. `oldRepos` and `oldAccounts` read the `repoatlas.*` keys of `localStorage` that earlier versions wrote; nothing writes them.
+- `src/github.ts`: `createClient(token, fetcher, missing, report)` returns `{ verify, refresh, refreshMany, syncOwned, importPublic }`. `report` hears how far a job is. `fetcher` is injected so tests stub `fetch`. `send()` is the only function that sends the token, and only to `https://api.github.com`.
+- `src/jobs.ts`: `createJobs(store, fetcher, exclusive, report)` returns `{ connect, sync, importPublic, refresh, history, refreshAll }` and keeps the token. `importPublic` and `history` work without one and never use it. A new background job belongs here. No DOM and no worker API, so that it runs in Node.js tests.
+- `src/worker.ts`: runs the jobs in the worker; `exclusive` is a Web Lock, so one sync, import by username or full refresh runs at a time across all tabs. `src/background.ts`: the page's side, `createBackground(start, lost)` returns `{ call, stop }`. `call` takes its names and types from `Jobs`. Disconnecting terminates the worker, which ends its requests, its lock and the token.
+- `src/help.ts`: the text of the Help page. `topics` names every field that has an explanation; the compiler refuses a topic without one.
+- `src/chart.ts`: turns downloads into SVG and table text. No DOM, so that tests can read the drawing.
+- `src/elements.ts`: the custom elements that show data. They know neither the store nor the worker: `app.ts` calls their `show(...)` and handles their clicks. No shadow DOM, and no customized built-in elements, which Safari does not support.
+- `src/app.ts`: state, dialogs, actions, the auto-sync timer. It sends no requests itself. `$(id, HTMLInputElement)` checks the element type at run time; do not cast instead. `report(ran, message, …)` is the only way to tell how a job ended: it shows the message and records it, and an empty message still ends an earlier failure, so call it for a success with nothing to say, too. Use `toast` only for what needs no record, such as a short confirmation or a hint about a form. Failed refreshes with the same text share an entry, and a repeated failure with the same text stays read, so the text must not contain the time or the names of repositories; `about` adds the names when it is shown. Only an import that used up GitHub’s limit says a time, because that is when to try again. Start every action that takes time with `during(name, run)`: it marks the buttons with that `data-action` as busy and `aria-disabled`, which keeps their focus, and refuses a second start. An action that takes the lock also belongs in `exclusive`.
+
+Tests do not cover `app.ts` and `elements.ts`, so check changes to them in a browser.
+
+### GitHub requests
+
+- The `metrics` query reads the repository once per alias, and each alias needs one token permission. A missing permission nulls the whole object around a non-null field, so merging aliases would let one missing permission blank the others. `refresh` stores each group completely or not at all; an error whose path starts with the alias fails that group only.
+- GraphQL answers most failures with HTTP 200 and an `errors` list. Always check `errors` before using `data`, which can be partial.
+- Lists follow `endCursor`, or the `Link` header on REST, until the last page or throw. A partial list must never become a count.
+- Three requests stay on REST on purpose. **Dependabot alerts:** without permission, GraphQL reports zero alerts and no error, which would read as "resolved"; REST answers 403. The endpoint rejects a `page` parameter. **CI:** GraphQL's status rollup covers only the newest commit, and check runs need a permission that fine-grained tokens cannot have. **The public repositories of a username:** GraphQL has no anonymous access. REST allows 60 requests an hour without a token, so `importPublic` reads only this list from it, and the package files from raw.githubusercontent.com.
+- `viewerHasStarred` supplies the connected user's own star. Do not list stargazers: GitHub requires write access to Contents for that.
+- The compiler accepts a misspelled GraphQL field. `test/queries.test.ts` validates every document `src/queries.ts` exports against GitHub's schema; update its expected count when adding one.
+
+### Saving
+
+- Every change goes through `store.update(change)`, or `store.notices.update(change)` for the notifications: one transaction that reads the current list, calls `change` and writes what differs. `change` must be synchronous and must work from the list it is given, never from a list read earlier, because another tab or the worker may have saved meanwhile.
+- After a request, look the entry up again with `findRepo` (by id, then by name, because the first refresh replaces an `owner/name` id) and add the result with `applyMetrics`, which drops what no longer applies.
+- The editor saves only the fields the user changed.
+- `syncOwned` saves in steps: the list, each repository's metrics as they arrive, then the decisions. The list is read completely before the first step. `importPublic` does the same with the packages instead of the metrics. It sees only public repositories, so it must never mark one as missing.
+- Rendering replaces only the elements that changed, so that live updates keep focus and selection. `patch(parent, texts)` in `src/elements.ts` does that for a list of texts with one element each. Do not assign `innerHTML` to the list or the repository page. An element that draws its own content, such as `<download-chart>`, needs a text there that stays the same. A list whose order changes, such as the repositories and the notifications, keeps one element per id instead of per position, or the focus would pass to another entry.
+
+### Addresses that answered 404
+
+`read` in `src/registries.ts` remembers a 404 in the store and does not request that address again. Never remember any other failure.
+
+| Address | Requested again |
+| --- | --- |
+| npm package, Packagist package | Only by **Refresh metrics** on that repository (`again`) |
+| npm download count, deps.dev dependents | After 7 days: both answer 404 for new packages or releases |
+| `package.json`, `composer.json` of a public repository | After 7 days: a repository can get one later |
+| Download history | Always: it is not remembered |
+| Repository marked `unavailable` | Never by itself; it returns through the list of owned repositories |
+
+### Build
+
+`scripts/build.ts` bundles `src/worker.ts`, then `src/app.ts` with the worker's text in place of `WORKER_SOURCE`, using esbuild. The page starts the worker from a `blob:` address. The build then inlines the result and `src/styles.css` into `src/index.html`, and writes a CSP with SHA-256 hashes of both.
+
+- Node.js runs the sources by removing the types, so only syntax that can be erased is allowed (no `enum`, no parameter properties), and relative imports carry the `.ts` extension. `tsconfig.json` enforces both.
+- JS must not contain `</script`, CSS must not contain `</style`.
+- The template must contain `{{CSP}}`, `/*{{STYLE}}*/` and `/*{{SCRIPT}}*/` exactly once each. The last two are comments so that Biome can read the template.
+- The CSP allows network access only to `https://api.github.com`, `https://api.npmjs.org`, `https://registry.npmjs.org`, `https://packagist.org`, `https://api.deps.dev`, `https://raw.githubusercontent.com` and `'self'`, the address the page came from, workers only from `blob:` (`test/build.test.ts` pins both), no `style` attributes in HTML text, and images only from `data:`, which includes the page's icon. The app itself never requests `'self'`: it is there so that Chrome DevTools can look for its workspace file on localhost. A new endpoint or external asset needs a policy change in `build.ts`.
+- `src/graphql-env.d.ts` is generated by `npm run types` and not committed.
+
+### Data model invariants
+
+- `normalizeRepo` is an allowlist: every load, import and sync result passes through it, and unknown fields are discarded. A new persisted field must be added there. Strings are truncated; numeric fields are listed in `numericFields`. `releases` keeps the newest 100 with their downloads, for the chart.
+- Repository identity is `gh-<githubId>` when known, otherwise `owner/name`; example data uses `demo-*`. Renames keep decisions and notes through `githubId`; a recreated repository with a reused name does not inherit them.
+- Repositories GitHub reports missing are marked `unavailable: true`, not deleted. Only an explicit `NOT_FOUND` does that; permission errors and incomplete pagination must never remove entries. Lists of more than 1,000 items throw, and the previous metric is kept rather than storing a partial count.
+- Decisions: `recommendDecision` maps recorded signals to KEEP / MAINTAIN / FOCUS / ARCHIVE. `reconcileDecision` keeps an existing decision unless a major change is detected against the stored `decisionBasis` snapshot. Both, and `setDecision`, take a `context` from `portfolioContext(repos)`: `starThreshold` (the portfolio-relative star threshold) and `settled` (every active repository's outside stars are known). Every call site computes it from the current portfolio; without it the threshold falls back to 2 and nothing is settled. The starred state is recorded in a basis and compared against it only while `settled`, because the threshold still moves while stars are being read. A basis field missing from an older decision stays `null` and is filled silently, so a major-change rule only compares against values that were recorded. Commit dates filled into an older basis also record `upkeepAt`, and the inactivity rule measures "was it under a year" from that moment instead of the decision's `at`. `decisionSource` is `automatic` or `manual`; history keeps the last 10 entries.
+- `src/help.ts` describes the rules, fields, types, statuses and views for users and must change together with the code. It takes every number from `limits`, never from the text. `test/help.test.ts` checks the numbers and links, not whether a sentence is still true. The README only sums the rules up.
+- `normalizeRepo` translates the original Finnish example strings to English only when they are unchanged; user-edited notes are preserved.
+
+### Motion
+
+- Movements follow Animate.css, but only its tag `v4.1.1`, which is MIT; its `main` branch has another license. They last 300 ms, and there is no dependency on it. Nothing moves with `prefers-reduced-motion: reduce`.
+- What moves the page below it: `reveal(element, shown)` in `src/elements.ts`, called after its content is set, because it measures the height. What replaces something else: plain `hidden`, and the element in the `fadeIn` list of `src/styles.css`. `render()` runs on every live update, so neither may start again when nothing changed.
+- `hidden` is the only record of whether something is shown. While an element closes, it is also `inert`: still drawn, but out of reach. Code that looks through elements has to skip `inert` ones.
+- Never put `transform`, `filter` or `will-change` on a dialog or on `<notice-list>`: the messages inside it would then be placed in it, not in the window.
+- What draws attention by moving must stop within five seconds, as the ring of the key button does (WCAG 2.2.2).
+
+## Tests
+
+`node:test` with `node:assert/strict`. Time-dependent functions in `core` take a `now` parameter (defaulting to `Date.now()`); tests pass a fixed timestamp. `test/store.test.ts`, `test/sync.test.ts` and `test/jobs.test.ts` use a real store on `fake-indexeddb`; close every store you open, because its channel keeps Node.js running. GitHub and registry responses are stubbed by passing a `fetcher` that returns `new Response(JSON.stringify(data), { status, headers })`. Fixtures use the `Metrics` type derived from the query, so they cannot drift from what GitHub returns. Stubs must refuse what GitHub refuses: a stub that accepted any URL hid a broken Dependabot request. `test/build.test.ts` reads the committed `dist/index.html` and verifies its CSP hashes.
+
+## Conventions
+
+- Interface text and documentation are in English unless a translation is explicitly requested.
+- GitHub Actions are pinned by commit SHA. `arbitre update --apply` moves them to their latest releases.

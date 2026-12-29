@@ -1,0 +1,1120 @@
+import * as core from './core.ts';
+import { busy, createBackground } from './background.ts';
+import {
+  HelpPage,
+  NoticeList,
+  RepoList,
+  RepoPage,
+  reveal,
+  SummaryCards,
+  SyncProgress,
+  ToastList,
+  TypeFilter,
+} from './elements.ts';
+import type { Reading, RefreshOptions } from './github.ts';
+import { topics, viewTexts, type Topic } from './help.ts';
+import { markRead, merge, newest, record, type Notice, type Outcome, type Task } from './notices.ts';
+import type { History } from './registries.ts';
+import { oldAccounts, oldRepos, openStore, type Store } from './store.ts';
+
+const syncInterval = core.limits.syncMinutes * 60000;
+// The element with this id. The type is checked here, so a template that no longer matches fails with the id instead of misbehaving later.
+function $(id: string): HTMLElement;
+function $<T extends HTMLElement>(id: string, type: new () => T): T;
+function $(id: string, type = HTMLElement): HTMLElement {
+  const element = document.getElementById(id);
+  if (!(element instanceof type)) throw Error('The page has no matching element: ' + id);
+  return element;
+}
+// A form field whose kind does not matter: all three have a string value.
+function field(id: string): HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement {
+  const element = $(id);
+  if (
+    element instanceof HTMLInputElement ||
+    element instanceof HTMLSelectElement ||
+    element instanceof HTMLTextAreaElement
+  )
+    return element;
+  throw Error('The page has no matching field: ' + id);
+}
+// Changes a text only when it differs: setting the same text again makes screen readers repeat a status and clears a selection.
+function text(id: string, value: string) {
+  if ($(id).textContent !== value) $(id).textContent = value;
+}
+const editable = [
+  'decision',
+  'priority',
+  'lifecycle',
+  'security',
+  'registry',
+  'packageName',
+  'dependents',
+  'internalUsers',
+  'registryDownloads',
+  'releaseDownloads',
+  'imageDownloads',
+  'openIssues',
+  'openPrs',
+  'lastPush',
+  'significantRelease',
+  'lifecycleNote',
+  'notes',
+] as const;
+// Where the editor's fields are explained.
+const explained: Record<(typeof editable)[number], Topic> = {
+  decision: 'decision',
+  priority: 'priority',
+  lifecycle: 'lifecycle',
+  security: 'security-status',
+  registry: 'package',
+  packageName: 'package',
+  dependents: 'dependents',
+  internalUsers: 'internal-users',
+  registryDownloads: 'registry-downloads',
+  releaseDownloads: 'release-downloads',
+  imageDownloads: 'image-downloads',
+  openIssues: 'external-issues',
+  openPrs: 'external-prs',
+  lastPush: 'last-push',
+  significantRelease: 'significant-release',
+  lifecycleNote: 'notes',
+  notes: 'notes',
+};
+const views = {
+  // Eyebrow, title and subtitle of the page, heading and hint of the list, title of the box above it.
+  overview: [
+    'Repoatlas / overview',
+    'Repository portfolio',
+    'A view of project health, usage, and upcoming decisions.',
+    'All repositories',
+    'Filter the portfolio and change decisions directly in the list.',
+    '',
+  ],
+  maintenance: [
+    'Repoatlas / maintenance',
+    'Needs maintenance',
+    'Projects with security concerns, maintenance needs, or stale updates.',
+    'Repositories needing maintenance',
+    'Sort work by priority or external backlog.',
+    'Maintenance review',
+  ],
+  archive: [
+    'Repoatlas / lifecycle',
+    'Archive review',
+    'Review continued usage and record the reasons for the decision.',
+    'Repositories under archive review',
+    'Review users and dependencies before deciding.',
+    'Lifecycle review',
+  ],
+  archived: [
+    'Repoatlas / archived',
+    'Archived repositories',
+    'Archived on GitHub, or marked as archived here.',
+    'Archived',
+    'These are not part of the other views.',
+    'Kept for reference',
+  ],
+  unavailable: [
+    'Repoatlas / recovery',
+    'Unavailable repositories',
+    'These entries are no longer visible to the connected token or have been removed.',
+    'Retained for recovery',
+    'Notes and decisions are retained. Accessible repositories return automatically on the next sync.',
+    'Recovery',
+  ],
+} as const;
+type View = keyof typeof views;
+
+function examples(): core.Repo[] {
+  return core.normalizePortfolio([
+    {
+      id: 'demo-1',
+      owner: 'acme-labs',
+      name: 'design-tokens',
+      visibility: 'public',
+      decision: 'KEEP',
+      priority: 4,
+      lifecycle: 'active',
+      security: 'good',
+      registry: 'npm',
+      packageName: '@acme/design-tokens',
+      registryDownloads: 28460,
+      dependents: 17,
+      releaseDownloads: 864,
+      internalUsers: 8,
+      openIssues: 3,
+      openPrs: 2,
+      significantRelease: 'v3.2 · 2026-02',
+      lastRelease: 'v3.4.1',
+      lastPush: '2026-11-27',
+      language: 'TypeScript',
+      notes: 'Example data: widely used internally.',
+    },
+    {
+      id: 'demo-2',
+      owner: 'acme-labs',
+      name: 'legacy-client',
+      visibility: 'private',
+      decision: 'MAINTAIN',
+      priority: 2,
+      lifecycle: 'legacy',
+      security: 'attention',
+      registry: 'npm',
+      packageName: 'legacy-client',
+      registryDownloads: 1420,
+      dependents: 4,
+      releaseDownloads: 136,
+      internalUsers: 2,
+      openIssues: 8,
+      openPrs: 1,
+      significantRelease: 'v1.8 · 2024-06',
+      lastRelease: 'v1.8.2',
+      lastPush: '2025-12-10',
+      language: 'JavaScript',
+      notes: 'Example data: a replacement is in use.',
+      lifecycleNote: 'A replacement library is available',
+    },
+    {
+      id: 'demo-3',
+      owner: 'acme-labs',
+      name: 'old-build-tools',
+      visibility: 'public',
+      fork: true,
+      forkParent: 'build-guild/build-tools',
+      decision: 'ARCHIVE',
+      priority: 1,
+      lifecycle: 'archive-review',
+      security: 'unknown',
+      registry: 'none',
+      dependents: 0,
+      releaseDownloads: 0,
+      internalUsers: 0,
+      openIssues: 0,
+      openPrs: 0,
+      significantRelease: 'v0.9 · 2023-08',
+      lastRelease: 'v0.9.4',
+      lastPush: '2024-04-04',
+      language: 'Go',
+      notes: 'Example data: check dependencies before archiving.',
+    },
+  ]);
+}
+
+const clock = (at: number) => new Date(at).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+// The saved repositories as last read. Only save(), start() and load() replace this list; nothing edits it in place.
+let repos: core.Repo[] = [];
+let notices: Notice[] = []; // The saved notifications as last read, newest first.
+let view: View = 'overview'; // The list that is shown, or was before a repository's page opened.
+let login = ''; // The connected GitHub user, or '' when there is no connection.
+let options: RefreshOptions = {};
+let autoSyncPreference = true;
+let lastSyncAt = 0;
+let syncMessage = ''; // What the sync banner says, or '' to hide it.
+let syncAccounts = new Set<string>();
+// The views whose introduction the user closed. It only grows, so a reading that started earlier cannot bring one back.
+const dismissed = new Set<string>();
+let shownPage = '';
+const opened = openStore(() => {
+  let first: core.Repo[] = [];
+  try {
+    first = oldRepos(localStorage) ?? examples();
+  } catch {
+    /* Damaged. start() reports it. */
+  }
+  return { repos: first, accounts: oldAccounts(localStorage) };
+}).catch(() => {
+  throw Error('Browser storage is unavailable. Allow it for this page, then reload.');
+});
+
+async function load() {
+  const { all, accounts, dismissed: closed, notices: saved } = await opened;
+  syncAccounts = new Set(await accounts.keys());
+  (await closed.keys()).forEach(name => dismissed.add(name));
+  repos = core.keepUnchanged(repos, await all());
+  notices = newest(await saved.all());
+  render();
+}
+
+// Shows what another tab or a job saved. A frame gathers a burst of changes into one update, and a hidden tab gets no frames,
+// so it catches up when it becomes visible again.
+let reloading = false;
+function reload() {
+  if (reloading) return;
+  reloading = true;
+  requestAnimationFrame(async () => {
+    reloading = false;
+    try {
+      await load();
+    } catch (error) {
+      text('storageStatus', 'The latest changes could not be read. Reload the page. ' + (error as Error).message);
+    }
+  });
+}
+
+async function start() {
+  try {
+    const store = await opened;
+    store.onChange(reload);
+    syncAccounts = new Set(await store.accounts.keys());
+    (await store.dismissed.keys()).forEach(name => dismissed.add(name));
+    notices = newest(await store.notices.all());
+    // Fields added since the last visit get their defaults, and time alone can change a decision.
+    repos = core.keepUnchanged(
+      repos,
+      await store.update(saved => {
+        const loaded = saved.map(core.normalizeRepo);
+        const portfolio = core.portfolioContext(loaded);
+        const now = Date.now();
+        return loaded.map(repo => core.reconcileDecision(repo, now, portfolio));
+      }),
+    );
+    // Repeated on every visit until there is a portfolio again, because the damaged data is still there to be rescued.
+    if (!repos.length)
+      try {
+        oldRepos(localStorage);
+      } catch {
+        text(
+          'storageStatus',
+          'The portfolio saved earlier could not be read and was left unchanged. Import a backup to continue.',
+        );
+      }
+  } catch (error) {
+    text('storageStatus', (error as Error).message);
+  }
+  render();
+}
+
+const toasts = $('toast', ToastList);
+const toast = (message: string, error = false) => toasts.show(message, error);
+function openDialog(id: string) {
+  $(id, HTMLDialogElement).showModal();
+  toasts.place();
+}
+document.querySelectorAll('dialog').forEach(dialog => dialog.addEventListener('close', () => toasts.place()));
+const noticeList = $('notices', NoticeList);
+// Only the open list is kept up to date, because render() runs on every live update.
+noticeList.addEventListener('beforetoggle', () => {
+  noticeList.show(notices, about);
+  showRunning();
+});
+noticeList.addEventListener('toggle', () => toasts.place());
+
+// What a notification says. The repositories that failed are named by what is saved now, so one that was removed is not named.
+function about({ message, retry }: Pick<Notice, 'message' | 'retry'>) {
+  const names =
+    retry?.job === 'refresh' ? retry.ids.flatMap(id => core.findRepo(repos, id) ?? []).map(core.repoKey) : [];
+  if (!names.length) return message;
+  return (
+    names.slice(0, 3).join(', ') + (names.length > 3 ? ' and ' + (names.length - 3) + ' more' : '') + ': ' + message
+  );
+}
+
+// The only way to tell how a job ended: shows the message and keeps it in the list of notifications, whose rules are in
+// notices.ts. `quiet` keeps it off the screen. Without a message there is nothing to tell, but an earlier failure still ends.
+// A list that cannot be saved is reported here, so that no job fails because of it.
+async function report(
+  ran: Task | undefined,
+  message: string,
+  { quiet = false, ...outcome }: Pick<Outcome, 'retry' | 'error'> & { quiet?: boolean } = {},
+) {
+  // The job did not start, because another tab is busy. That is no failure and ends none.
+  if (message.includes(busy)) {
+    if (!quiet) toast(busy, true);
+    return;
+  }
+  let id = '';
+  try {
+    const { all, notices: saved } = await opened;
+    repos = core.keepUnchanged(repos, await all());
+    const place = {
+      id: Date.now().toString(36) + Math.random().toString(36).slice(2),
+      now: Date.now(),
+      max: core.limits.notices,
+      current: (old: string) => core.findRepo(repos, old)?.id,
+    };
+    notices = await saved.update(list => record(list, { ran, message, ...outcome }, place));
+    id = notices.find(notice => notice.message === message)?.id ?? '';
+  } catch (error) {
+    text('storageStatus', 'The notification could not be saved. ' + (error as Error).message);
+  }
+  render();
+  if (message && !quiet)
+    toasts.show(about({ message, retry: outcome.retry ?? null }), outcome.error ?? !!outcome.retry, () => {
+      if (id) readNotices(id);
+    });
+}
+
+// How the metrics of one or more repositories were read. `done` is said when nothing failed.
+async function reportMetrics({ asked, failed, reason }: Reading, done = '') {
+  await report(
+    { job: 'refresh', ids: asked },
+    failed.length ? 'Metrics could not be read completely. ' + reason : done,
+    { retry: failed.length ? { job: 'refresh', ids: failed } : null },
+  );
+}
+// None of them were read. Without a connection, disconnected() has already said why.
+async function metricsFailed(ids: string[], error: unknown) {
+  if (login) await reportMetrics({ asked: ids, failed: ids, reason: (error as Error).message });
+}
+
+// Marks one notification as read, or all of them.
+async function readNotices(id?: string) {
+  try {
+    notices = await (await opened).notices.update(list => markRead(list, id));
+  } catch (error) {
+    text('storageStatus', 'The notification could not be saved. ' + (error as Error).message);
+  }
+  render();
+}
+
+// Saves a change and shows the result, or says why it was not saved. `change` gets the repositories as they are now,
+// which can be newer than `repos` when another tab is open.
+async function save(change: Parameters<Store['update']>[0]): Promise<boolean> {
+  try {
+    repos = core.keepUnchanged(repos, await (await opened).update(change));
+    text('storageStatus', 'Saved in this browser · ' + clock(Date.now()));
+    return true;
+  } catch (error) {
+    // The browser's own errors. Ours already say what to do.
+    if (error instanceof DOMException) text('storageStatus', 'Save failed. Export the portfolio to JSON.');
+    toast(error instanceof DOMException ? 'Browser storage failed: ' + error.message : (error as Error).message, true);
+    return false;
+  } finally {
+    render();
+  }
+}
+
+// What this page is running now, by the data-action of the button that shows it. A single refresh is `refresh:{id}`.
+const running = new Set<string>();
+// These work on the whole portfolio through the connection, so one at a time. A retry, `retry:{id}` or `retryAll`, runs them.
+const exclusive = (action: string) =>
+  ['connect', 'sync', 'refreshAll', 'importPublic'].includes(action) || action.startsWith('retry');
+const blocked = (action: string) => running.has(action) || (exclusive(action) && [...running].some(exclusive));
+
+// Runs an action and shows it on its button. Does nothing when it, or one it would collide with, is already running.
+async function during<T>(action: string, run: () => Promise<T>): Promise<T | undefined> {
+  if (blocked(action)) return;
+  running.add(action);
+  showRunning();
+  try {
+    return await run();
+  } finally {
+    running.delete(action);
+    showRunning();
+    if (exclusive(action)) $('progress', SyncProgress).show(null);
+  }
+}
+
+// Uses aria-disabled, because `disabled` takes the focus away from the button that was just pressed. The clicks are refused
+// by during().
+function showRunning() {
+  document.querySelectorAll<HTMLElement>('[data-action], [data-refresh]').forEach(button => {
+    const action = button.dataset.action ?? 'refresh:' + button.dataset.refresh;
+    button.setAttribute('aria-busy', String(running.has(action)));
+    button.setAttribute('aria-disabled', String(blocked(action)));
+  });
+}
+
+declare const WORKER_SOURCE: string; // src/worker.ts, inserted by scripts/build.ts.
+const workerUrl = URL.createObjectURL(new Blob([WORKER_SOURCE], { type: 'text/javascript' }));
+// Requests run in the worker, which alone keeps the token. What it saves reaches this page like the changes of another tab.
+const { call, stop } = createBackground(
+  () => new Worker(workerUrl),
+  reason => disconnected(reason, true),
+  progress => {
+    if (blocked('sync')) $('progress', SyncProgress).show(progress);
+  },
+);
+
+function disconnected(message: string, error = false) {
+  login = '';
+  options = {};
+  autoSyncPreference = true;
+  lastSyncAt = 0;
+  syncMessage = '';
+  render();
+  if (error) report(undefined, message, { error });
+  else toast(message);
+}
+
+// A decision the user makes: one of the four, or undefined to follow the recommendation again.
+function decide(repo: core.Repo, choice: core.Decision | undefined, portfolio: core.PortfolioContext) {
+  const now = Date.now();
+  if (choice) return core.setDecision(repo, choice, 'manual', '', now, portfolio);
+  const recommendation = core.recommendDecision(repo, now, portfolio);
+  return core.setDecision(repo, recommendation.decision, 'automatic', recommendation.reason, now, portfolio);
+}
+
+async function setAutoSync(account: string, on: boolean) {
+  if (on) syncAccounts.add(account);
+  else syncAccounts.delete(account);
+  try {
+    const { accounts } = await opened;
+    await (on ? accounts.set(account, true) : accounts.delete(account));
+  } catch {
+    toast('Automatic sync preferences could not be saved in this browser.', true);
+  }
+}
+
+// The repository page lives at #repo/{id}; the id is the stored one (gh-123, owner/name or demo-*), so it survives renames.
+function routeId() {
+  if (!location.hash.startsWith('#repo/')) return '';
+  try {
+    return decodeURIComponent(location.hash.slice(6));
+  } catch {
+    return '';
+  }
+}
+
+// Views live at #view/{name}. Any other address shows the overview.
+function routeView(): View {
+  const name = location.hash.replace(/^#view\//, '');
+  return Object.hasOwn(views, name) ? (name as View) : 'overview';
+}
+const viewHash = () => (view === 'overview' ? '#' : '#view/' + view);
+
+// Goes back to the list from an address that shows nothing any more, and keeps that address out of Back.
+function leavePage() {
+  history.replaceState(null, '', viewHash());
+}
+
+// The download history of each package whose page was opened, until the page is reloaded. null: the registry does not know it.
+// A failed one is read again when the user asks for it.
+const histories = new Map<string, History | null | 'loading' | Error>();
+function historyOf(repo: core.Repo) {
+  const { registry, packageName } = repo;
+  if (registry === 'none' || !packageName || repo.id.startsWith('demo-')) return undefined;
+  const key = registry + ':' + packageName;
+  const known = histories.get(key);
+  if (known !== undefined) return known;
+  histories.set(key, 'loading');
+  call('history', registry, packageName)
+    .catch((error: Error) => error)
+    .then(answer => {
+      histories.set(key, answer);
+      render();
+    });
+  return 'loading';
+}
+
+// The top bar is one line. When the menu does not fit, its texts become tooltips. When that is not enough, the app's name
+// goes, too, and then the counts. Measured, because it depends on the counts and on the browser's font.
+const bar = document.querySelector<HTMLElement>('.topbar')!;
+const menu = bar.querySelector('.nav-list')!;
+const barEnd = bar.querySelector('.top-actions')!;
+let fittedMenu: string | null = '';
+function fitBar() {
+  fittedMenu = menu.textContent;
+  const edge = bar.getBoundingClientRect().right - parseFloat(getComputedStyle(bar).paddingRight);
+  for (const fit of ['full', 'icons', 'logo', 'tight']) {
+    bar.dataset.fit = fit;
+    menu.querySelectorAll('.nav-label').forEach(label => label.classList.toggle('tip', fit !== 'full'));
+    if (barEnd.getBoundingClientRect().right < edge + 1) return;
+  }
+}
+new ResizeObserver(fitBar).observe(bar);
+
+function render() {
+  const inView = (name: View) => repos.filter(repo => core.inView(repo, name));
+  const active = inView('overview');
+  const unavailable = inView('unavailable').length;
+  const routed = location.hash.startsWith('#repo/');
+  const help = /^#help(\/|$)/.test(location.hash);
+  if (!routed && !help) view = routeView();
+  if (view === 'unavailable' && !unavailable) {
+    view = 'overview';
+    if (!routed && !help) leavePage();
+  }
+  const meta = views[view];
+  const current = routed ? core.findRepo(repos, routeId()) : null;
+  if (routed && !current) {
+    toast('Repository not found.', true);
+    leavePage();
+  }
+  const headings = current
+    ? ['Repoatlas / repository', current.name, current.owner + '/' + current.name]
+    : help
+      ? ['Repoatlas / help', 'Help', 'What every field means, and how decisions are recommended.']
+      : meta;
+  ['eyebrow', 'pageTitle', 'pageSubtitle'].forEach((id, index) => text(id, headings[index]!));
+  document.title = headings[1] + ' — Repoatlas';
+  text('listHeading', meta[3]);
+  text('listHint', meta[4]);
+  document.querySelectorAll<HTMLElement>('.topbar [data-view]').forEach(link => {
+    const active = !current && link.dataset.view === (help ? 'help' : view);
+    if (active === link.hasAttribute('aria-current')) return;
+    if (!active) {
+      link.removeAttribute('aria-current');
+      return;
+    }
+    link.setAttribute('aria-current', 'page');
+  });
+  $('summary', SummaryCards).show(core.figures(repos, view));
+  text('countAll', String(active.length));
+  text('countMaintenance', String(inView('maintenance').length));
+  text('countArchive', String(inView('archive').length));
+  text('countArchived', String(inView('archived').length));
+  text('countUnavailable', String(unavailable));
+  $('unavailableNav').hidden = !unavailable;
+  if (menu.textContent !== fittedMenu) fitBar(); // The counts change its width.
+  const connection = $('connectionButton');
+  connection.classList.toggle('disconnected', !login);
+  connection.querySelector('.tip')!.textContent = login ? 'GitHub connection' : 'Connect to GitHub';
+  // It does what the page is about. showRunning() below finds it by its action.
+  const refresh = $('refreshAll');
+  refresh.dataset.action = current ? 'refresh:' + current.id : 'refreshAll';
+  refresh.querySelector('.tip')!.textContent = current ? 'Refresh this repository' : 'Refresh all repositories';
+  const unread = notices.filter(notice => !notice.read).length;
+  text('noticesTip', 'Notifications' + (unread ? ', ' + unread + ' unread' : ''));
+  text('noticesCount', String(unread));
+  $('noticesCount').hidden = !unread;
+  if (noticeList.matches(':popover-open')) noticeList.show(notices, about);
+  if (syncMessage) {
+    // Without one, the banner keeps its texts while it closes.
+    text('syncDetail', syncMessage);
+    text('syncLabel', syncAccounts.has(login.toLowerCase()) ? 'Sync now' : 'Import repositories');
+  }
+  $('demoImport').hidden = !!login; // The sync banner offers the import then.
+  // Last, because their height depends on what is in them.
+  reveal($('syncBanner'), !!login && !!syncMessage);
+  reveal(
+    $('demoBanner'),
+    repos.some(repo => repo.id.startsWith('demo-')),
+  );
+  $('emptyImport').hidden = !!login || !!repos.length;
+  $('viewIntro').hidden = view === 'overview' || dismissed.has(view);
+  if (view !== 'overview') {
+    text('introTitle', meta[5]);
+    text('introText', viewTexts()[view]);
+  }
+  text(
+    'connectionStatus',
+    login
+      ? 'GitHub connection · ' + login + (lastSyncAt ? ' · last sync ' + clock(lastSyncAt) : '')
+      : 'Not connected to GitHub.',
+  );
+  const selected = core.selectRepos(repos, {
+    view,
+    query: field('searchInput').value,
+    decision: field('decisionFilter').value,
+    health: field('healthFilter').value,
+    sort: field('sortSelect').value,
+    hiddenTypes: $('typeFilter', TypeFilter).off,
+  });
+  $('typeFilter', TypeFilter).show(inView(view));
+  $('repoList', RepoList).show(selected);
+  $('repoList').hidden = !selected.length;
+  $('emptyState').hidden = !!selected.length;
+  text('emptyTitle', repos.length ? 'No matching repositories' : 'Portfolio is empty');
+  text(
+    'emptyText',
+    repos.length
+      ? 'Change the filters or add a repository.'
+      : 'Import your GitHub repositories, or add them one by one.',
+  );
+  $('listView').hidden = !!current || help;
+  $('helpPage').hidden = !help;
+  $('repoPage').hidden = !current;
+  $('repoPage', RepoPage).show(
+    current ?? null,
+    { href: viewHash(), text: view === 'overview' ? 'All repositories' : meta[1] },
+    current ? historyOf(current) : undefined,
+  );
+  showRunning();
+  // Move focus only when a page opens, not when the open page shows a change.
+  const page = current || help ? location.hash : '';
+  if (page !== shownPage) {
+    if (current) $('repoPageTitle').focus();
+    else if (help) $('helpPage', HelpPage).show(page.slice(1));
+  }
+  shownPage = page;
+}
+window.addEventListener('hashchange', render);
+$('repoPage').addEventListener('retry', () => {
+  for (const [key, history] of histories) if (history instanceof Error) histories.delete(key);
+  render();
+});
+
+// Explanations open in another tab, so that nothing typed is lost.
+for (const key of editable) {
+  const link = document.createElement('a');
+  Object.assign(link, {
+    href: '#help/' + explained[key],
+    target: '_blank',
+    className: 'explain',
+    textContent: '?',
+    title: 'Explanation, in a new tab',
+    ariaLabel: 'Explanation of ' + topics[explained[key]] + ', in a new tab',
+  });
+  document.querySelector('label[for=' + key + ']')!.after(link);
+}
+
+// The editor's fields as text. `shown` is what it was opened with: a field that still has that text was not edited.
+const formValues = (): Record<string, string> =>
+  Object.fromEntries(['repoSlug', ...editable].map(key => [key, field(key).value]));
+let shown = formValues();
+
+// Leaving the page ends the connection and what is running, and drops what the editor has not saved. The browser words the
+// question itself. It asks only when the user has used the page, and never in Safari on iOS.
+window.addEventListener('beforeunload', event => {
+  const form = formValues();
+  const edited = $('repoDialog', HTMLDialogElement).open && Object.keys(form).some(key => form[key] !== shown[key]);
+  if (login || running.size || edited) event.preventDefault();
+});
+
+function openEditor(repo?: core.Repo) {
+  $('repoForm', HTMLFormElement).reset();
+  field('repoId').value = repo?.id || '';
+  field('repoSlug').value = repo ? repo.owner + '/' + repo.name : '';
+  $('dialogTitle').textContent = repo ? 'Edit repository' : 'Add repository';
+  $('dialogSubtitle').textContent = repo
+    ? repo.owner + '/' + repo.name
+    : 'Set a decision and add the details to track.';
+  const defaults: Partial<Record<(typeof editable)[number], string | number>> = {
+    decision: '',
+    priority: 3,
+    lifecycle: 'active',
+    security: 'unknown',
+    registry: 'none',
+  };
+  for (const key of editable) {
+    const value =
+      key === 'decision' && repo?.decisionSource === 'automatic' ? '' : (repo?.[key] ?? defaults[key] ?? '');
+    field(key).value = key === 'lastPush' ? String(value).slice(0, 10) : String(value);
+  }
+  shown = formValues();
+  updatePackagePlaceholder();
+  field('decision').disabled = !!repo && core.isArchived(repo);
+  $('decisionExplanation').textContent = repo
+    ? (repo.decision
+        ? repo.decision + ' · ' + (repo.decisionReason || 'Existing decision retained.')
+        : 'Not decided yet.') +
+      (repo.decisionHistory?.length ? ' Previous: ' + repo.decisionHistory.at(-1)!.decision + '.' : '')
+    : 'A recommendation is calculated from available signals. You can override it.';
+  $('deleteRepo').hidden = !repo;
+  $('refreshOne').hidden = !repo || repo.id.startsWith('demo-');
+  $('refreshOne').dataset.refresh = repo?.id ?? '';
+  showRunning();
+  openDialog('repoDialog');
+  $('repoSlug').focus();
+}
+
+function updatePackagePlaceholder() {
+  $('packageName', HTMLInputElement).placeholder =
+    field('registry').value === 'packagist' ? 'vendor/package' : '@scope/package';
+}
+$('registry').addEventListener('change', updatePackagePlaceholder);
+
+$('repoForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  const slug = core.parseRepo(field('repoSlug').value);
+  if (!slug) {
+    toast('Enter a valid GitHub identifier in owner/repository format.', true);
+    return;
+  }
+  const id = field('repoId').value;
+  const form = formValues();
+  const edited = (key: string) => form[key] !== shown[key];
+  // Everything is worked out from `current`, because a sync or another tab may have changed the entry since the editor opened.
+  const saved = await save(current => {
+    const old = id ? core.findRepo(current, id) : undefined;
+    if (id && !old) throw Error('This repository is no longer in the portfolio.');
+    // An untouched name is not a request for another repository, even when a sync saved a rename meanwhile.
+    const { owner, name } = old && !edited('repoSlug') ? old : slug;
+    const key = core.repoKey({ owner, name });
+    const same = old && core.repoKey(old) === key ? old : null;
+    if (!same && current.some(repo => core.repoKey(repo) === key))
+      throw Error('This repository is already in the portfolio.');
+    const values = Object.fromEntries(
+      editable.filter(field => field !== 'decision' && (!same || edited(field))).map(field => [field, form[field]]),
+    );
+    let updated = core.normalizeRepo({ ...same, ...values, owner, name, id: same ? same.id : key });
+    // Values read from the previous package must not be attributed to a different one.
+    if (same && (updated.registry !== same.registry || updated.packageName !== same.packageName)) {
+      updated = { ...updated, registryDependents: null, packageDeprecated: null, packageDeprecationNote: '' };
+    }
+    const portfolio = core.portfolioContext(current);
+    const choice = core.decisions.find(decision => decision === form.decision);
+    if (same ? edited('decision') : choice) updated = decide(updated, choice, portfolio);
+    updated = core.reconcileDecision(updated, Date.now(), portfolio);
+    return old ? current.map(repo => (repo === old ? updated : repo)) : [...current, updated];
+  });
+  if (!saved) return;
+  $('repoDialog', HTMLDialogElement).close();
+  toast('Portfolio details saved.' + (id || login ? '' : ' Connect a GitHub token to read its metrics.'));
+  if (!id && login) refreshOne(core.repoKey(slug));
+});
+
+const refreshOne = (id: string) =>
+  during('refresh:' + id, async () => {
+    try {
+      const { warnings } = await call('refresh', id);
+      await reportMetrics({ asked: [id], failed: warnings.length ? [id] : [], reason: warnings.join(' · ') });
+      if (!warnings.length) toast('Metrics refreshed.');
+    } catch (error) {
+      await metricsFailed([id], error);
+    }
+  });
+
+// The result of a sync leaves the banner by itself, but not from under the pointer or the keyboard focus.
+function showSynced(message: string) {
+  syncMessage = message;
+  const leave = () => {
+    if (syncMessage !== message) return;
+    if ($('syncBanner').matches(':hover, :has(:focus-visible)')) {
+      setTimeout(leave, 1000);
+      return;
+    }
+    syncMessage = '';
+    render();
+  };
+  setTimeout(leave, 8000);
+}
+
+async function sync(automatic: boolean) {
+  if (!login) return;
+  const user = login;
+  const account = user.toLowerCase();
+  const task: Task = { job: 'sync', account };
+  // The banner moves the page, so a sync that starts by itself later on does not open it. The progress bar shows that one.
+  if (!automatic || !lastSyncAt) syncMessage = 'Synchronizing repositories…';
+  render();
+  try {
+    const result = await call('sync');
+    lastSyncAt = Date.now();
+    if (!automatic) await setAutoSync(account, autoSyncPreference);
+    const { summary: s, warnings, metrics } = result;
+    let message =
+      s.added +
+      ' added · ' +
+      s.unavailable +
+      ' unavailable · ' +
+      s.restored +
+      ' restored · ' +
+      s.decisionsChanged +
+      ' decisions changed.';
+    if (warnings.length) message += ' ' + warnings.length + ' verification warning(s). ' + warnings[0];
+    if (syncMessage) showSynced('Last sync: ' + clock(lastSyncAt) + ' · ' + message);
+    // The list compares the texts, so the time is only in the banner.
+    const news = !automatic || s.added || s.unavailable || s.restored || s.decisionsChanged || warnings.length;
+    await report(task, news ? 'Sync of ' + user + ': ' + message : '', { retry: warnings.length ? task : null });
+    await reportMetrics(metrics);
+  } catch (error) {
+    const reason = ' did not finish. ' + (error as Error).message + ' What was already saved is kept.';
+    syncMessage = 'The sync' + reason;
+    // Without a connection, disconnected() has already said why.
+    if (login) await report(task, 'The sync of ' + user + reason, { retry: task, quiet: automatic });
+  } finally {
+    render();
+  }
+}
+
+$('syncButton').onclick = $('syncNow').onclick = () =>
+  during('sync', () => {
+    $('connectionDialog', HTMLDialogElement).close();
+    return sync(false);
+  });
+$('closeSync').onclick = () => {
+  syncMessage = '';
+  render();
+  $('connectionButton').focus(); // Its dialog can start a sync, too.
+};
+// Only closing it moves the page. When the view changes, the list is replaced as well, so render() shows or hides it at once.
+$('closeIntro').onclick = async () => {
+  const closed = view;
+  dismissed.add(closed);
+  reveal($('viewIntro'), false);
+  $('listHeading').focus();
+  try {
+    await (await opened).dismissed.set(closed, true);
+  } catch {
+    toast('This could not be saved in this browser, so the introduction returns after a reload.', true);
+  }
+};
+function maybeAutoSync() {
+  if (
+    login &&
+    syncAccounts.has(login.toLowerCase()) &&
+    document.visibilityState === 'visible' &&
+    Date.now() - lastSyncAt >= syncInterval
+  )
+    during('sync', () => sync(true));
+}
+setInterval(maybeAutoSync, syncInterval);
+document.addEventListener('visibilitychange', maybeAutoSync);
+
+async function refreshAll() {
+  if (login && syncAccounts.has(login.toLowerCase())) {
+    await sync(true);
+    if (!login) return; // Disconnected meanwhile.
+  }
+  const ids = repos.filter(repo => !repo.unavailable && !repo.id.startsWith('demo-')).map(repo => repo.id);
+  if (!ids.length) {
+    toast('Add your repositories before refreshing.');
+    return;
+  }
+  if (connected()) await readMetrics(ids);
+}
+// Reads the metrics of all available repositories, or only of those that failed before. `ids` are the ones it is about.
+async function readMetrics(ids: string[], again = false) {
+  try {
+    const result = await call('refreshAll', again ? ids : undefined);
+    await reportMetrics(
+      result,
+      result.total ? 'Refresh complete · ' + result.updated + '/' + result.total + ' updated.' : '',
+    );
+    if (!result.total) toast('Nothing to refresh: these repositories are no longer in the portfolio.', true);
+  } catch (error) {
+    await metricsFailed(ids, error);
+  }
+}
+$('refreshAll').addEventListener('click', () => {
+  const repo = core.findRepo(repos, routeId());
+  if (!repo) during('refreshAll', refreshAll);
+  else if (repo.id.startsWith('demo-')) toast('Example data is not refreshed.');
+  else if (connected()) refreshOne(repo.id);
+});
+
+$('refreshOne').addEventListener('click', async () => {
+  if (!connected()) return;
+  await refreshOne(field('repoId').value);
+  const repo = core.findRepo(repos, field('repoId').value);
+  // Detection may have filled the registry and package name. What the user has typed stays.
+  if (repo)
+    for (const key of [
+      'registry',
+      'packageName',
+      'registryDownloads',
+      'releaseDownloads',
+      'openIssues',
+      'openPrs',
+      'lastPush',
+    ] as const) {
+      if (field(key).value !== shown[key]) continue;
+      const value = String(repo[key] ?? '');
+      field(key).value = shown[key] = key === 'lastPush' ? value.slice(0, 10) : value;
+    }
+  updatePackagePlaceholder();
+});
+
+function openConnection(detail: string) {
+  field('githubToken').value = '';
+  $('includeSecurity', HTMLInputElement).checked = !!options.security;
+  $('includeCi', HTMLInputElement).checked = !!options.ci;
+  $('autoSync', HTMLInputElement).checked = login ? syncAccounts.has(login.toLowerCase()) : true;
+  $('connectionDetail').textContent = detail;
+  $('disconnect').hidden = $('syncNow').hidden = !login;
+  $('withoutToken').hidden = !!login;
+  openDialog('connectionDialog');
+}
+$('demoImport').onclick = $('emptyImport').onclick = () => {
+  openConnection('Not connected.');
+  $('publicUser').focus();
+};
+$('publicForm').addEventListener('submit', event => {
+  event.preventDefault();
+  const name = core.parseUser(field('publicUser').value);
+  if (!name) {
+    toast('Enter a GitHub username, such as octocat.', true);
+    return;
+  }
+  during('importPublic', () => {
+    $('connectionDialog', HTMLDialogElement).close();
+    return importPublic(name);
+  });
+});
+async function importPublic(name: string) {
+  const task: Task = { job: 'import', user: name };
+  try {
+    await opened; // The worker does not create the database.
+    const { added, refreshed, packages, unchecked, limited } = await call('importPublic', name);
+    let message =
+      added || refreshed
+        ? name + ': ' + added + ' added · ' + refreshed + ' updated · ' + packages + ' new packages found.'
+        : name + ' has no public repositories.';
+    if (limited)
+      message +=
+        ' A rate limit stopped the search for packages. Import again later to check the remaining ' +
+        unchecked +
+        ' repositories.';
+    else if (unchecked)
+      message += ' Packages of ' + unchecked + ' repositories could not be read. Import again to retry.';
+    await report(task, message, { retry: unchecked ? task : null });
+  } catch (error) {
+    await report(task, 'The import of ' + name + ' failed. ' + (error as Error).message, { retry: task });
+  }
+}
+// GitHub's GraphQL API has no anonymous access, so every refresh a user starts needs a token first.
+function connected(why = 'Connect a GitHub token to refresh metrics.'): boolean {
+  if (!login) openConnection(why);
+  return !!login;
+}
+
+// Repeats what failed, one job after the other, like from the buttons that started it. What becomes of the notifications is
+// up to report(), as for every job.
+async function retry(failed: readonly Notice[]) {
+  const tasks = merge(failed.flatMap(notice => notice.retry ?? []));
+  if (tasks.some(task => task.job !== 'import') && !connected('Connect a GitHub token to retry.')) return;
+  const user = login;
+  for (const task of tasks) {
+    if (login !== user) return; // The connection ended meanwhile, and disconnected() has said so.
+    if (task.job === 'import') await importPublic(task.user);
+    else if (task.job === 'refresh') await readMetrics(task.ids, true);
+    // With another token, this would import the repositories of the wrong account.
+    else if (task.account !== user.toLowerCase())
+      toast('Connect with a token of ' + task.account + ' to retry its sync.', true);
+    else await sync(false);
+  }
+}
+$('connectionButton').addEventListener('click', () =>
+  openConnection(login ? 'Connected as ' + login + '.' : 'Not connected.'),
+);
+$('closeConnection').onclick = () => $('connectionDialog', HTMLDialogElement).close();
+$('connectionDialog').addEventListener('close', () => {
+  field('githubToken').value = '';
+});
+$('connectionForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  const token = field('githubToken').value.trim();
+  if (!token && !login) {
+    toast('Enter a GitHub token.', true);
+    return;
+  }
+  const open = await during('connect', async () => {
+    try {
+      await opened; // The worker does not create the database.
+      const chosen = {
+        security: $('includeSecurity', HTMLInputElement).checked,
+        ci: $('includeCi', HTMLInputElement).checked,
+      };
+      const user = await call('connect', token, chosen);
+      login = user;
+      options = chosen;
+      autoSyncPreference = $('autoSync', HTMLInputElement).checked;
+      lastSyncAt = 0;
+      if (!autoSyncPreference) await setAutoSync(user.toLowerCase(), false);
+      syncMessage = syncAccounts.has(user.toLowerCase())
+        ? ''
+        : 'Import all repositories owned by ' + user + ' that are visible to this token.';
+      $('connectionDialog', HTMLDialogElement).close();
+      toast('GitHub connection opened: ' + user + '.');
+      return true;
+    } catch (error) {
+      $('connectionDetail').textContent = (error as Error).message || 'Connection failed.';
+    } finally {
+      render();
+    }
+  });
+  if (open && autoSyncPreference && syncAccounts.has(login.toLowerCase())) during('sync', () => sync(true));
+});
+$('disconnect').onclick = () => {
+  stop('The GitHub connection was closed.');
+  $('connectionDialog', HTMLDialogElement).close();
+  disconnected('GitHub connection closed.');
+};
+
+// Delegated from <main> so the list rows and the repository page share the same handlers.
+const main = document.querySelector('main')!;
+const closest = (event: Event, selector: string) =>
+  event.target instanceof Element ? event.target.closest<HTMLElement>(selector) : null;
+main.addEventListener('change', async event => {
+  const select = event.target;
+  if (!(select instanceof HTMLSelectElement) || !select.dataset.decision) return;
+  const id = select.dataset.decision;
+  const choice = core.decisions.find(decision => decision === select.value);
+  if (!choice && select.value !== 'auto') return;
+  const saved = await save(current => {
+    const repo = core.findRepo(current, id);
+    if (!repo || core.isArchived(repo)) throw Error('This repository was removed or archived meanwhile.');
+    const updated = decide(repo, choice, core.portfolioContext(current));
+    return current.map(item => (item === repo ? updated : item));
+  });
+  // Not saved, or the recommendation is the decision it already had: the list still shows what was picked.
+  select.value = core.findRepo(repos, id)?.decision ?? '';
+  if (saved) toast('Decision saved.');
+});
+main.addEventListener('click', event => {
+  const open = closest(event, '[data-open]');
+  if (open) {
+    openEditor(core.findRepo(repos, open.dataset.open!));
+    return;
+  }
+  const refresh = closest(event, '[data-refresh]');
+  if (refresh?.dataset.refresh && connected()) refreshOne(refresh.dataset.refresh);
+});
+noticeList.addEventListener('click', event => {
+  const read = closest(event, '[data-read]');
+  if (read) readNotices(read.dataset.read);
+  const again = notices.find(notice => 'retry:' + notice.id === closest(event, '[data-action]')?.dataset.action);
+  if (again) during('retry:' + again.id, () => retry([again]));
+});
+$('retryAll').onclick = () => during('retryAll', () => retry(notices));
+$('readAll').onclick = () => readNotices();
+for (const id of ['searchInput', 'decisionFilter', 'healthFilter', 'sortSelect', 'typeFilter']) {
+  $(id).addEventListener(id === 'searchInput' ? 'input' : 'change', render);
+}
+$('addButton').onclick = $('emptyAdd').onclick = () => openEditor();
+// Escape hides a tooltip that covers something, until the pointer or the focus reaches a button again.
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') bar.classList.add('tips-off');
+});
+for (const type of ['pointerover', 'focusin']) bar.addEventListener(type, () => bar.classList.remove('tips-off'));
+$('closeDialog').onclick = $('cancelDialog').onclick = () => $('repoDialog', HTMLDialogElement).close();
+$('deleteRepo').onclick = async () => {
+  const repo = core.findRepo(repos, field('repoId').value);
+  if (repo && confirm('Remove ' + core.repoKey(repo) + ' from the portfolio?')) {
+    // Leave the removed repository's page without a "not found" toast, and keep it out of Back.
+    if (core.findRepo(repos, routeId()) === repo) leavePage();
+    $('repoDialog', HTMLDialogElement).close();
+    const removed = await save(current => {
+      const entry = core.findRepo(current, repo.id);
+      return current.filter(item => item !== entry);
+    });
+    if (removed) toast('Repository removed from the portfolio.');
+  }
+};
+$('clearDemo').onclick = async () => {
+  if (await save(current => current.filter(repo => !repo.id.startsWith('demo-')))) toast('Example data cleared.');
+};
+
+$('exportButton').onclick = () => {
+  const content = JSON.stringify(
+    { schemaVersion: 1, exportedAt: new Date().toISOString(), repositories: core.normalizePortfolio(repos) },
+    null,
+    2,
+  );
+  const url = URL.createObjectURL(new Blob([content], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'repoatlas-' + new Date().toISOString().slice(0, 10) + '.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast('Portfolio exported to JSON.');
+};
+$('importButton').onclick = () => {
+  if (!blocked('importJson')) $('importFile').click();
+};
+$('importFile').addEventListener('change', () =>
+  during('importJson', async () => {
+    const input = $('importFile', HTMLInputElement);
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    try {
+      if (file.size > 50 * 1024 * 1024) throw Error('The file is too large.');
+      const data: unknown[] | { schemaVersion?: unknown; repositories?: unknown } = JSON.parse(await file.text());
+      if (!Array.isArray(data) && data.schemaVersion != null && data.schemaVersion !== 1)
+        throw Error('Unknown data format.');
+      const incoming = core.normalizePortfolio(Array.isArray(data) ? data : data.repositories);
+      if (!confirm('Replace the current ' + repos.length + ' repositories with ' + incoming.length + ' repositories?'))
+        return;
+      if (await save(() => incoming)) toast('Portfolio imported.');
+    } catch (error) {
+      toast('Import failed: ' + (error as Error).message, true);
+    }
+  }),
+);
+
+// Takes the cards' place until the saved repositories are read, so that the list does not jump.
+$('summary', SummaryCards).show(core.figures([], routeView()));
+start();

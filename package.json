@@ -1,0 +1,27 @@
+{
+  "name": "repoatlas",
+  "version": "1.0.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "node scripts/build.ts",
+    "types": "gql.tada generate-output && tsc",
+    "test": "node --test",
+    "lint": "biome ci --error-on-warnings",
+    "format": "biome check --write",
+    "check": "npm run lint && npm run types && node scripts/build.ts --check && node --test"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "@octokit/graphql-schema": "16.0.0",
+    "@types/node": "22.20.8",
+    "esbuild": "0.28.2",
+    "fake-indexeddb": "6.2.9",
+    "gql.tada": "1.11.7",
+    "typescript": "7.1.2"
+  }
+}

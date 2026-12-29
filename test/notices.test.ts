@@ -1,0 +1,197 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { markRead, merge, newest, record, type Notice, type Outcome, type Task } from '../src/notices.ts';
+
+const sync = (account = 'octocat'): Task => ({ job: 'sync', account });
+const refresh = (...ids: string[]): Task => ({ job: 'refresh', ids });
+const load = (user = 'octocat'): Task => ({ job: 'import', user });
+
+// The list after these outcomes, one second apart. The entries get the ids n1, n2 and so on. Repositories in `gone` were removed.
+// Every list is frozen, so a function that changes the one it was given fails.
+function after(
+  outcomes: (Outcome | 'read')[],
+  { max = 100, moved = {}, gone = [] }: { max?: number; moved?: Record<string, string>; gone?: string[] } = {},
+): Notice[] {
+  const freeze = <Value>(value: Value): Value => {
+    if (value && typeof value === 'object') {
+      Object.values(value).forEach(freeze);
+      Object.freeze(value);
+    }
+    return value;
+  };
+  let notices: Notice[] = freeze([]);
+  outcomes.forEach((outcome, index) => {
+    // The last one happens after the changes to the repositories.
+    const current = (id: string) =>
+      index < outcomes.length - 1 ? id : gone.includes(id) ? undefined : (moved[id] ?? id);
+    notices = freeze(
+      outcome === 'read'
+        ? markRead(notices)
+        : record(notices, outcome, { id: 'n' + (index + 1), now: 1000 * (index + 1), max, current }),
+    );
+  });
+  return notices;
+}
+const failed = (...ids: string[]): Outcome => ({
+  ran: refresh(...ids),
+  message: 'Not complete. No answer.',
+  retry: refresh(...ids),
+});
+const failedSync: Outcome = { ran: sync(), message: 'The sync did not finish.', retry: sync() };
+const seen = (notices: Notice[]) =>
+  notices.map(({ id, message, read, retry }) => [
+    id,
+    message,
+    read,
+    retry?.job === 'refresh' ? retry.ids.join() : (retry?.job ?? ''),
+  ]);
+
+test('a result is new, unread and first', () => {
+  const list = after([{ message: 'One.' }, { message: 'Two.' }, { message: 'Lost.', error: true }]);
+  assert.deepEqual(
+    list.map(notice => [notice.message, notice.error, notice.read, notice.at]),
+    [
+      ['Lost.', true, false, 3000],
+      ['Two.', false, false, 2000],
+      ['One.', false, false, 1000],
+    ],
+  );
+});
+
+test('a sync takes the place of the failed one of the same account, whatever started it', () => {
+  assert.deepEqual(seen(after([failedSync, { ran: sync('Octocat'), message: '2 added.' }])), [
+    ['n1', '2 added.', false, ''],
+  ]);
+  assert.deepEqual(after([failedSync, { ran: sync(), message: '' }]), [], 'also one with nothing to tell');
+  assert.deepEqual(after([failedSync, { ran: sync('other'), message: '' }]).length, 1);
+  assert.deepEqual(
+    after([failedSync, { ran: load(), message: 'Imported.' }]).length,
+    2,
+    'an import of the same name is something else',
+  );
+  const results = after([
+    { ran: sync(), message: '1 added.' },
+    { ran: sync(), message: '2 added.' },
+  ]);
+  assert.deepEqual(
+    results.map(notice => notice.message),
+    ['2 added.', '1 added.'],
+    'results are never replaced',
+  );
+});
+
+test('an import takes the place of the failed one of the same user', () => {
+  const failure: Outcome = { ran: load(), message: 'Import failed.', retry: load() };
+  assert.deepEqual(
+    seen(after([failure, { ran: load('hubot'), message: 'hubot: 1 added.' }, { ran: load(), message: '3 added.' }])),
+    [
+      ['n1', '3 added.', false, ''],
+      ['n2', 'hubot: 1 added.', false, ''],
+    ],
+  );
+});
+
+test('repositories leave a failed refresh when they were read, by any job', () => {
+  assert.deepEqual(after([failed('a'), { ran: refresh('a', 'b'), message: '' }]), []);
+  assert.deepEqual(seen(after([failed('a', 'b', 'c'), { ran: refresh('b'), message: '' }])), [
+    ['n1', 'Not complete. No answer.', false, 'a,c'],
+  ]);
+});
+
+test('a sync that succeeds leaves the failed metrics that it did not read', () => {
+  const list = after([failed('a'), { ran: sync(), message: '' }, { ran: refresh(), message: '' }]);
+  assert.deepEqual(seen(list), [['n1', 'Not complete. No answer.', false, 'a']]);
+});
+
+test('the same reason is one entry, another reason is another one, and no repository is in both', () => {
+  assert.deepEqual(seen(after([failed('a'), failed('b')])), [['n1', 'Not complete. No answer.', false, 'a,b']]);
+  assert.deepEqual(
+    seen(after([failed('a', 'b', 'c'), { ...failed('b'), ran: refresh('a', 'b') }])),
+    [['n1', 'Not complete. No answer.', false, 'c,b']],
+    'a was read',
+  );
+  const denied: Outcome = { ran: refresh('a', 'b'), message: 'Not complete. No permission.', retry: refresh('b') };
+  assert.deepEqual(seen(after([failed('a', 'b', 'c'), denied])), [
+    ['n2', 'Not complete. No permission.', false, 'b'],
+    ['n1', 'Not complete. No answer.', false, 'c'],
+  ]);
+});
+
+test('a failure that goes on stays read, and one more repository makes it news', () => {
+  assert.equal(after([failedSync, 'read', failedSync])[0]!.read, true);
+  assert.equal(after([failedSync, 'read', { ...failedSync, message: 'GitHub is down.' }])[0]!.read, false);
+  assert.equal(after([failedSync, failedSync])[0]!.read, false);
+  assert.equal(after([failed('a', 'b'), 'read', failed('b')])[0]!.read, true);
+  assert.equal(after([failed('a', 'b'), 'read', failed('b', 'c')])[0]!.read, false);
+  assert.equal(after([failedSync, 'read', { ran: sync(), message: '1 added.' }])[0]!.read, false);
+});
+
+test('an entry follows an id that changed and goes with a repository that was removed', () => {
+  assert.deepEqual(
+    after([failed('octocat/a'), { ran: refresh('gh-1'), message: '' }], { moved: { 'octocat/a': 'gh-1' } }),
+    [],
+  );
+  assert.deepEqual(
+    seen(after([failed('octocat/a', 'b'), { message: 'Other.' }], { moved: { 'octocat/a': 'gh-1' }, gone: ['b'] })),
+    [
+      ['n2', 'Other.', false, ''],
+      ['n1', 'Not complete. No answer.', false, 'gh-1'],
+    ],
+  );
+  assert.deepEqual(
+    after([failed('a'), failed('a')], { gone: ['a'] }),
+    [],
+    'a failure about nothing that is left is not told',
+  );
+});
+
+test('the oldest entries make room, and the newest stays first when the clock goes back', () => {
+  assert.deepEqual(
+    after(
+      Array.from({ length: 5 }, (_, index) => ({ message: String(index) })),
+      { max: 3 },
+    ).map(notice => notice.message),
+    ['4', '3', '2'],
+  );
+  const place = { max: 3, current: (id: string) => id };
+  const list = record(
+    record([], { message: 'First.' }, { ...place, id: 'a', now: 5000 }),
+    { message: 'Second.' },
+    { ...place, id: 'b', now: 5000 },
+  );
+  assert.deepEqual(
+    record(list, { message: 'Third.' }, { ...place, id: 'c', now: 10 }).map(notice => notice.message),
+    ['Third.', 'Second.', 'First.'],
+  );
+});
+
+test('one or all are marked as read, and what was read stays the same object', () => {
+  const list = after([{ message: 'One.' }, { message: 'Two.' }]);
+  const one = markRead(list, 'n1');
+  assert.deepEqual(
+    one.map(notice => [notice.id, notice.read]),
+    [
+      ['n2', false],
+      ['n1', true],
+    ],
+  );
+  assert.equal(one[0], list[0]);
+  const all = markRead(one);
+  assert.ok(all.every(notice => notice.read));
+  assert.equal(all[1], one[1]);
+  assert.deepEqual(markRead(all, 'gone'), all);
+});
+
+test('several retries become one sync per account, one refresh and one import per user, in this order', () => {
+  assert.deepEqual(
+    merge([load(), refresh('a', 'b'), sync(), refresh('b', 'c'), sync('OCTOCAT'), load('hubot'), load()]),
+    [sync('OCTOCAT'), refresh('a', 'b', 'c'), load(), load('hubot')],
+  );
+  assert.deepEqual(merge([]), []);
+  assert.deepEqual(merge([refresh('a')]), [refresh('a')]);
+});
+
+test('the list is shown newest first in whatever order the database returns it', () => {
+  const list = after([{ message: '1' }, { message: '2' }, { message: '3' }]);
+  assert.deepEqual(newest([list[1]!, list[2]!, list[0]!]), list);
+});

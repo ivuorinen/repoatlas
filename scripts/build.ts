@@ -1,0 +1,63 @@
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
+import { build, type BuildOptions } from 'esbuild';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const read = (path: string) => readFile(resolve(root, path), 'utf8');
+
+// absWorkingDir keeps the output independent of where the build is started; --check compares bytes.
+async function bundle(entry: string, options: BuildOptions) {
+  const { outputFiles } = await build({
+    ...options,
+    absWorkingDir: root,
+    entryPoints: [entry],
+    bundle: true,
+    target: 'esnext',
+    charset: 'utf8',
+    write: false,
+  });
+  return outputFiles[0]!.text;
+}
+const [template, style, worker] = await Promise.all([
+  read('src/index.html'),
+  read('src/styles.css'),
+  bundle('src/worker.ts', { format: 'iife' }),
+]);
+// The page starts the worker from this text, so that everything stays in one file.
+const script = await bundle('src/app.ts', { format: 'esm', define: { WORKER_SOURCE: JSON.stringify(worker) } });
+if (/<\/script/i.test(script) || /<\/style/i.test(style)) throw Error('Unsafe inline asset delimiter.');
+const hash = (value: string) => 'sha256-' + createHash('sha256').update(value, 'utf8').digest('base64');
+const policy = [
+  "default-src 'none'",
+  "script-src '" + hash(script) + "'",
+  "style-src '" + hash(style) + "'",
+  // 'self' is for Chrome DevTools, which asks a localhost server for /.well-known/appspecific/com.chrome.devtools.json.
+  // Not http://localhost:*, because the published page has this policy too and would reach every local port.
+  "connect-src 'self' https://api.github.com https://api.npmjs.org https://registry.npmjs.org https://packagist.org https://api.deps.dev https://raw.githubusercontent.com",
+  'img-src data:',
+  'worker-src blob:',
+  "base-uri 'none'",
+  "form-action 'none'",
+  "object-src 'none'",
+].join('; ');
+for (const marker of ['{{CSP}}', '/*{{STYLE}}*/', '/*{{SCRIPT}}*/']) {
+  if (template.split(marker).length !== 2) throw Error('Expected exactly one ' + marker);
+}
+// The formatter puts space around the two comments. It has to go, because the hashes cover everything inside the elements.
+const output = template
+  .replace('{{CSP}}', () => policy)
+  .replace(/\s*\/\*\{\{STYLE\}\}\*\/\s*/, () => style)
+  .replace(/\s*\/\*\{\{SCRIPT\}\}\*\/\s*/, () => script);
+const target = resolve(root, 'dist/index.html');
+if (process.argv.includes('--check')) {
+  if ((await readFile(target, 'utf8')) !== output) {
+    console.error('dist/index.html is out of date. Run npm run build.');
+    process.exitCode = 1;
+  } else console.log('Generated HTML is up to date.');
+} else {
+  await mkdir(dirname(target), { recursive: true });
+  await writeFile(target, output);
+  console.log('Built dist/index.html.');
+}
