@@ -111,4 +111,5 @@ Tests do not cover `app.ts` and `elements.ts`, so check changes to them in a bro
 ## Conventions
 
 - Interface text and documentation are in English unless a translation is explicitly requested.
+- Titles of pull requests follow [Conventional Commits](https://www.conventionalcommits.org/), because release-please reads them from `main`: `fix:` and `feat:` lead to a release, `chore:`, `docs:` and titles without a prefix do not. Merging its release pull request tags the version and publishes `dist/` on GitHub Pages; nothing else publishes. Do not edit the version or `CHANGELOG.md` by hand.
 - GitHub Actions are pinned by commit SHA. `arbitre update --apply` moves them to their latest releases.

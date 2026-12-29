@@ -114,7 +114,7 @@ Keep user interface text and documentation in English unless a translation is ex
 
 ## Hosting
 
-`dist/index.html` is the whole app in one file. Any static web host can serve it.
+`dist/index.html` is the whole app in one file. Any static web host can serve it. The newest release runs at <https://ivuorinen.net/repoatlas/>.
 
 ## License
 
