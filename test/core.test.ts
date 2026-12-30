@@ -81,6 +81,20 @@ test('filters and sorts using notes, decisions, security and backlog', () => {
   assert.equal(core.escapeHtml('<a "x">&'), '&lt;a &quot;x&quot;&gt;&amp;');
 });
 
+test('each kind of open work has its own order, with issues and PRs together', () => {
+  const repos = [
+    repo({ name: 'unread' }),
+    repo({ name: 'busy', openIssues: 1, openPrs: 0, internalIssues: 0, internalPrs: 1, botIssues: 10, botPrs: 40 }),
+    repo({ name: 'asked', openIssues: 2, openPrs: 3, internalIssues: 2, internalPrs: 0, botIssues: 2, botPrs: 0 }),
+    repo({ name: 'planned', openIssues: 0, openPrs: 0, internalIssues: 3, internalPrs: 4, botIssues: 0, botPrs: 1 }),
+    repo({ name: 'also-unread' }),
+  ];
+  const sorted = (sort: string) => core.selectRepos(repos, { sort }).map(r => r.name);
+  assert.deepEqual(sorted('backlog'), ['asked', 'busy', 'also-unread', 'planned', 'unread']);
+  assert.deepEqual(sorted('internal'), ['planned', 'asked', 'busy', 'also-unread', 'unread']);
+  assert.deepEqual(sorted('automated'), ['busy', 'asked', 'planned', 'also-unread', 'unread']);
+});
+
 const item = (
   authorAssociation: string,
   author: core.WorkItem['author'] = { __typename: 'User', login: 'someone' },
@@ -119,11 +133,27 @@ test('the newest 100 dated releases are kept, and damaged ones are dropped', () 
     assert.deepEqual(repo({ releases: damaged }).releases, []);
 });
 
-test('external classification and release counts use explicit GitHub fields', () => {
+test('work belongs to people inside the repository, to people outside it or to bots', () => {
   for (const association of ['OWNER', 'MEMBER', 'COLLABORATOR'])
-    assert.equal(core.isExternal(item(association)), false, association);
-  assert.equal(core.isExternal(item('CONTRIBUTOR')), true);
-  assert.equal(core.isExternal(item('NONE', null)), true);
+    assert.equal(core.groupOf(item(association)), 'internal', association);
+  for (const association of ['CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'NONE'])
+    assert.equal(core.groupOf(item(association)), 'external', association);
+  assert.equal(core.groupOf(item('NONE', null)), 'external'); // A deleted account.
+  // A bot stays one, whatever its rights in the repository are.
+  const bot = { __typename: 'Bot', login: 'renovate' };
+  for (const association of ['OWNER', 'MEMBER', 'COLLABORATOR', 'CONTRIBUTOR', 'NONE'])
+    assert.equal(core.groupOf(item(association, bot)), 'automated', association);
+  assert.equal(core.groupOf(item('NONE', { __typename: 'User', login: 'dependabot[bot]' })), 'automated');
+});
+
+test('every item is counted in exactly one group', () => {
+  const bot = { __typename: 'Bot', login: 'renovate' };
+  const items = [item('OWNER'), item('MEMBER'), item('NONE'), item('OWNER', bot), item('NONE', bot), item('NONE', bot)];
+  assert.deepEqual(core.countWork(items), { internal: 2, external: 1, automated: 3 });
+  assert.deepEqual(core.countWork([]), { internal: 0, external: 0, automated: 0 });
+});
+
+test('release counts use explicit GitHub fields', () => {
   assert.equal(
     core.releaseDownloads([
       { releaseAssets: { nodes: [{ downloadCount: 2 }, { downloadCount: 1 }] } },
@@ -253,15 +283,6 @@ test('a type filter hides a repository when any of its types is switched off', (
   assert.deepEqual(left('source', 'fork', 'mirror'), ['template']);
   assert.deepEqual(left('public', 'private', 'internal'), ['by-hand']);
   assert.deepEqual(left('public', 'private', 'internal', 'source', 'fork', 'template', 'mirror'), []);
-});
-
-test('bots are neither external nor human', () => {
-  const bot = { __typename: 'Bot', login: 'renovate' };
-  assert.equal(core.isBot(item('NONE', bot)), true);
-  assert.equal(core.isBot(item('NONE', { __typename: 'User', login: 'dependabot[bot]' })), true);
-  assert.equal(core.isBot(item('NONE')), false);
-  assert.equal(core.isBot(item('NONE', null)), false);
-  assert.equal(core.isExternal(item('NONE', bot)), false);
 });
 
 test('commit dates separate human commits from any change', () => {

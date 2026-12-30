@@ -17,6 +17,8 @@ export const topics = {
   forks: 'Forks',
   'external-issues': 'External issues',
   'external-prs': 'External PRs',
+  'internal-issues': 'Internal issues',
+  'internal-prs': 'Internal PRs',
   'automated-issues': 'Automated issues',
   'automated-prs': 'Automated PRs',
   'dependabot-alerts': 'Dependabot alerts',
@@ -83,10 +85,20 @@ const texts = (n: Limits): Record<Topic, string> => ({
   watchers: 'People who are notified of all activity in the repository.',
   forks: 'Copies of the repository on GitHub.',
   'external-issues':
-    'Open issues from people outside the repository. GitHub tells whether an author is an owner, member or collaborator; those are not counted, and neither are bots.',
+    'Open issues from people outside the repository. GitHub tells whether an author is an owner, member or collaborator; their issues are ' +
+    helpLink('internal-issues', 'internal') +
+    ', and those of bots are ' +
+    helpLink('automated-issues', 'automated') +
+    '.',
   'external-prs':
     'Open pull requests from people outside the repository, counted like ' +
     helpLink('external-issues', 'external issues') +
+    '.',
+  'internal-issues':
+    'Open issues from owners, members and collaborators of the repository. They change no recommendation. GitHub tells what someone is today, not what they were when they opened it.',
+  'internal-prs':
+    'Open pull requests from owners, members and collaborators, counted like ' +
+    helpLink('internal-issues', 'internal issues') +
     '.',
   'automated-issues': 'Open issues from bots, such as the dashboard that Renovate keeps.',
   'automated-prs':
@@ -153,6 +165,8 @@ const groups: [id: Part, title: string, topics: Topic[]][] = [
     [
       'external-issues',
       'external-prs',
+      'internal-issues',
+      'internal-prs',
       'automated-issues',
       'automated-prs',
       'dependabot-alerts',

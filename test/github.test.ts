@@ -140,14 +140,18 @@ test('refresh records repository type, watchers and fork parent in one request',
   assert.equal(unlicensed.patch.license, '');
 });
 
-test('bots are counted separately from external issues and PRs', async () => {
+test('issues and PRs are counted separately for people inside, people outside and bots', async () => {
+  const inside = { ...human, authorAssociation: 'OWNER' } as const;
   const { patch } = await refresh([
     metrics({
-      issues: { issues: list([human, bot, { ...human, authorAssociation: 'OWNER' }]) },
-      pulls: { pullRequests: list([human, bot, bot]) },
+      issues: { issues: list([human, bot, inside, inside, inside]) },
+      pulls: { pullRequests: list([human, bot, bot, { ...human, authorAssociation: 'MEMBER' }]) },
     }),
   ]);
-  assert.deepEqual([patch.openIssues, patch.botIssues, patch.openPrs, patch.botPrs], [1, 1, 1, 2]);
+  assert.deepEqual([patch.internalIssues, patch.openIssues, patch.botIssues], [3, 1, 1]);
+  assert.deepEqual([patch.internalPrs, patch.openPrs, patch.botPrs], [1, 1, 2]);
+  const saved = normalizeRepo({ ...target, ...patch });
+  assert.deepEqual([saved.internalIssues, saved.internalPrs], [3, 1]);
 });
 
 test('activity dates come from default-branch commits and only an empty repository leaves them empty', async () => {
@@ -295,8 +299,8 @@ test('lists that are too long or incomplete keep the previous count', async () =
 test('one missing permission leaves every other group intact and is named in the warning', async () => {
   const groups = [
     ['meta', 'watchers', 'Metadata', ['stars', 'ownerStarred', 'visibility', 'watchers']],
-    ['issues', 'issues', 'Issues', ['openIssues', 'botIssues']],
-    ['pulls', 'pullRequests', 'Pull requests', ['openPrs', 'botPrs']],
+    ['issues', 'issues', 'Issues', ['openIssues', 'internalIssues', 'botIssues']],
+    ['pulls', 'pullRequests', 'Pull requests', ['openPrs', 'internalPrs', 'botPrs']],
     ['commits', 'defaultBranchRef', 'Contents', ['lastCommit', 'lastChange', 'defaultBranch']],
     ['releases', 'releases', 'Contents', ['lastRelease', 'releaseDownloads', 'releases', 'commitsSinceRelease']],
     ['files', 'npm', 'Contents', []],
