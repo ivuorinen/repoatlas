@@ -1,7 +1,7 @@
 import * as core from './core.ts';
 import type { History } from './registries.ts';
 
-// Draws downloads over time as SVG text. No DOM, so tests can read it. The colors come from the style sheet, because the
+// Draws numbers over time as SVG text. No DOM, so tests can read it. The colors come from the style sheet, because the
 // page's policy blocks style attributes.
 
 // `label` names the point, `detail` says more about it: the versions of a week, or the date of a release.
@@ -10,10 +10,13 @@ export interface Point {
   at: number;
   value: number;
   detail: string;
+  parts?: number[]; // What `value` is the sum of, from the bottom up.
 }
 export interface Chart {
-  kind: 'line' | 'bars';
-  columns: [string, string, string]; // Of the table with the same numbers.
+  kind: 'line' | 'bars' | 'stack';
+  unit: [one: string, many: string];
+  columns: string[]; // Of the table with the same numbers.
+  parts?: string[]; // The names of the parts, in their order.
   points: Point[];
   marks: { point: number; version: string; more: number }[]; // Releases above the line, one per week.
 }
@@ -38,6 +41,8 @@ const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFra
 const detailOf = (version: string) =>
   /^\D*\d+(\.0)*$/.test(version) ? 0 : /^\D*\d+\.\d+(\.0)*$/.test(version) ? 1 : 2;
 
+const weekOf = (from: number) => ({ label: full.formatRange(from, from + 6 * day), at: from + 3.5 * day });
+
 // The total of each week, with the versions that came out in it.
 export function weeksChart({ weeks, versions }: History): Chart {
   const start = Date.parse(weeks[0]?.start ?? '');
@@ -48,12 +53,12 @@ export function weeksChart({ weeks, versions }: History): Chart {
   }
   return {
     kind: 'line',
+    unit: ['download', 'downloads'],
     columns: ['Week', 'Downloads', 'Released'],
     points: weeks.map((week, index) => {
       const from = Date.parse(week.start);
       return {
-        label: full.formatRange(from, from + 6 * day),
-        at: from + 3.5 * day,
+        ...weekOf(from),
         value: week.downloads,
         detail: (marks.get(index) ?? []).join(', '),
       };
@@ -70,6 +75,7 @@ export function weeksChart({ weeks, versions }: History): Chart {
 export function releasesChart(releases: readonly core.Release[]): Chart {
   return {
     kind: 'bars',
+    unit: ['download', 'downloads'],
     columns: ['Release', 'Downloads', 'Published'],
     marks: [],
     points: [...releases].reverse().map(release => ({
@@ -77,6 +83,25 @@ export function releasesChart(releases: readonly core.Release[]): Chart {
       at: Date.parse(release.date),
       value: release.downloads,
       detail: full.format(Date.parse(release.date)) + (release.prerelease ? ' · pre-release' : ''),
+    })),
+  };
+}
+
+// How many issues or PRs were opened in each week, by the people of the repository, by others and by bots.
+export function openedChart(weeks: core.OpenedWork['weeks'], unit: Chart['unit']): Chart {
+  return {
+    kind: 'stack',
+    unit,
+    columns: ['Week', 'Internal', 'External', 'Automated', 'Total'],
+    parts: ['Internal', 'External', 'Automated'],
+    marks: [],
+    points: weeks.map(({ start, internal, external, automated }) => ({
+      ...weekOf(Date.parse(start)),
+      value: internal + external + automated,
+      parts: [internal, external, automated],
+      detail: Object.entries({ internal, external, automated })
+        .map(([group, count]) => plain.format(count) + '\u00a0' + group) // A number stays on one line with its word.
+        .join(' · '),
     })),
   };
 }
@@ -103,17 +128,20 @@ export function draw({ kind, points, marks }: Chart, width: number): Drawing {
   // Room for the last number, or enough for the date of the last bar to stay below it. Dates are about 90 wide.
   const right =
     width -
-    (kind === 'line'
-      ? textWidth(number.format(last?.value ?? 0)) + 14
-      : Math.max(4, 28 - (width - left) / points.length / 2));
+    {
+      line: textWidth(number.format(last?.value ?? 0)) + 14,
+      bars: Math.max(4, 28 - (width - left) / points.length / 2),
+      stack: 4,
+    }[kind];
   // Room above for the marks with their labels, or for the number on the highest bar. Room below for the dates, and for the
   // names of the releases above them.
-  const [ceiling, floor] = kind === 'line' ? [36, chartHeight - 24] : [20, chartHeight - 38];
+  const ceiling = kind === 'line' ? 36 : 20;
+  const floor = chartHeight - (kind === 'bars' ? 38 : 24);
   const y = points.map(point => floor - ((floor - ceiling) * point.value) / top);
   const slot = (right - left) / Math.max(points.length, 1);
   const from = (points[0]?.at ?? 0) - 3.5 * day;
   const across = (at: number) => left + ((right - left) * (at - from)) / (points.length * 7 * day);
-  const x = points.map((point, index) => (kind === 'line' ? across(point.at) : left + slot * (index + 0.5)));
+  const x = points.map((point, index) => (kind === 'bars' ? left + slot * (index + 0.5) : across(point.at)));
   const n = (value: number) => String(Math.round(value * 10) / 10);
   const text = (style: string, atX: number, atY: number, anchor: string, value: string) =>
     '<text class="chart-' +
@@ -149,8 +177,9 @@ export function draw({ kind, points, marks }: Chart, width: number): Drawing {
     return true;
   };
 
-  if (kind === 'line') {
+  if (kind !== 'bars')
     for (const [at, value] of dates(points, x, across, right - left)) label('tick', at, chartHeight - 6, value);
+  if (kind === 'line') {
     // Narrow enough for one per week. The roundest versions get their label first, then the newest.
     const half = Math.min(4.5, Math.max(1.5, slot / 2 - 1));
     for (const mark of [...marks].sort((a, b) => detailOf(a.version) - detailOf(b.version) || b.point - a.point)) {
@@ -184,42 +213,62 @@ export function draw({ kind, points, marks }: Chart, width: number): Drawing {
     );
   } else {
     const bar = Math.max(1, Math.min(24, slot - 2));
-    // Dates with the name above them, from the newest one back. Then names alone where there is still room.
-    const name = (index: number) => label('mark-label', x[index]!, chartHeight - 21, points[index]!.label);
-    for (let index = points.length - 1; index >= 0; index--)
-      if (label('tick', x[index]!, chartHeight - 6, full.format(points[index]!.at))) name(index);
-    for (let index = points.length - 1; index >= 0; index--) name(index);
-    points.forEach((_, index) => {
+    if (kind === 'bars') {
+      // Dates with the name above them, from the newest one back. Then names alone where there is still room.
+      const name = (index: number) => label('mark-label', x[index]!, chartHeight - 21, points[index]!.label);
+      for (let index = points.length - 1; index >= 0; index--)
+        if (label('tick', x[index]!, chartHeight - 6, full.format(points[index]!.at))) name(index);
+      for (let index = points.length - 1; index >= 0; index--) name(index);
+    }
+    // From `bottom` up, with rounded corners at the top.
+    const column = (style: string, index: number, bottom: number, height: number, corner: number) => {
+      const round = Math.min(corner, bar / 2, height);
+      parts.push(
+        '<path class="' +
+          style +
+          '" data-point="' +
+          index +
+          '" d="M' +
+          n(x[index]! - bar / 2) +
+          ' ' +
+          n(bottom) +
+          'v' +
+          n(round - height) +
+          'q0 ' +
+          n(-round) +
+          ' ' +
+          n(round) +
+          ' ' +
+          n(-round) +
+          'h' +
+          n(bar - 2 * round) +
+          'q' +
+          n(round) +
+          ' 0 ' +
+          n(round) +
+          ' ' +
+          n(round) +
+          'V' +
+          n(bottom) +
+          'z"/>',
+      );
+    };
+    points.forEach((point, index) => {
       const height = floor - y[index]!;
-      const round = Math.min(4, bar / 2, height);
-      if (height > 0)
-        parts.push(
-          '<path class="chart-bar" data-point="' +
-            index +
-            '" d="M' +
-            n(x[index]! - bar / 2) +
-            ' ' +
-            floor +
-            'v' +
-            n(round - height) +
-            'q0 ' +
-            n(-round) +
-            ' ' +
-            n(round) +
-            ' ' +
-            n(-round) +
-            'h' +
-            n(bar - 2 * round) +
-            'q' +
-            n(round) +
-            ' 0 ' +
-            n(round) +
-            ' ' +
-            n(round) +
-            'V' +
-            floor +
-            'z"/>',
-        );
+      if (!point.parts) {
+        if (height > 0) column('chart-bar', index, floor, height, 4);
+        return;
+      }
+      let below = 0;
+      for (const [part, value] of point.parts.entries()) {
+        if (!value) continue;
+        const bottom = floor - (height * below) / point.value;
+        const size = (height * value) / point.value;
+        below += value;
+        // A gap separates it from the part above, unless nothing would be left of it.
+        const highest = below === point.value;
+        column('chart-bar chart-part-' + part, index, bottom, highest ? size : Math.max(size - 2, 1), highest ? 4 : 0);
+      }
     });
     const highest = points.reduce((best, point, index) => (point.value > points[best]!.value ? index : best), 0);
     if (points[highest]?.value) label('value', x[highest]!, y[highest]! - 6, number.format(points[highest].value));
@@ -258,14 +307,14 @@ export function table({ columns, points }: Chart): string {
     [...points]
       .reverse()
       .map(
-        point =>
+        ({ label, value, parts, detail }) =>
           '<tr><th scope="row">' +
-          core.escapeHtml(point.label) +
-          '</th><td>' +
-          plain.format(point.value) +
-          '</td><td>' +
-          core.escapeHtml(point.detail || '—') +
-          '</td></tr>',
+          core.escapeHtml(label) +
+          '</th>' +
+          (parts
+            ? [...parts, value].map(number => '<td class="number">' + plain.format(number) + '</td>').join('')
+            : '<td>' + plain.format(value) + '</td><td>' + core.escapeHtml(detail || '—') + '</td>') +
+          '</tr>',
       )
       .join('') +
     '</tbody></table>'

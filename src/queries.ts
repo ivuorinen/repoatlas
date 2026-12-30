@@ -58,4 +58,13 @@ export const pullsPage = graphql(
 export const releasesPage = graphql(
   `query Releases($owner: String!, $name: String!, $after: String!) { repository(owner: $owner, name: $name) { page: releases(first: 20, after: $after, orderBy: { field: CREATED_AT, direction: DESC }) { ${release} } } }`,
 );
+// Open and closed ones, newest first. The id tells whether the name still belongs to the same repository.
+const dated =
+  `totalCount pageInfo { hasNextPage endCursor } nodes { createdAt authorAssociation author { __typename login } }` as const;
+export const issuesOpened = graphql(
+  `query IssuesOpened($owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) { fullDatabaseId page: issues(first: 100, after: $after, orderBy: { field: CREATED_AT, direction: DESC }) { ${dated} } } }`,
+);
+export const pullsOpened = graphql(
+  `query PullsOpened($owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) { fullDatabaseId page: pullRequests(first: 100, after: $after, orderBy: { field: CREATED_AT, direction: DESC }) { ${dated} } } }`,
+);
 export type Metrics = ResultOf<typeof metrics>;

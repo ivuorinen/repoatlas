@@ -154,6 +154,77 @@ test('issues and PRs are counted separately for people inside, people outside an
   assert.deepEqual([saved.internalIssues, saved.internalPrs], [3, 1]);
 });
 
+const opened = async (replies: Replies, repo: object = {}, kind: 'issues' | 'pulls' = 'issues') => {
+  const { fetcher, calls } = stub([graphql(replies)]);
+  const run = createClient('secret', fetcher).opened({ ...target, ...repo }, kind, Date.parse('2026-12-30T12:00:00Z'));
+  return { ...(await run), calls };
+};
+const dated = (createdAt: string, item: object = human) => ({ createdAt, ...item });
+const openedPage = (nodes: object[], next: string | null = null, fullDatabaseId = '1') => ({
+  data: { repository: { fullDatabaseId, page: list(nodes, 5000, next) } },
+});
+
+test('opened issues and PRs are read newest first until the weeks are complete', async () => {
+  const cursors: unknown[] = [];
+  const { weeks, cut, calls } = await opened(
+    {
+      PullsOpened: ({ after }) => {
+        cursors.push(after);
+        return after
+          ? openedPage([dated('2025-07-01T00:00:00Z'), dated('2025-06-01T00:00:00Z')], 'p2')
+          : openedPage([dated('2026-12-22T00:00:00Z', bot), dated('2026-12-21T00:00:00Z')], 'p1');
+      },
+    },
+    { githubId: 1 },
+    'pulls',
+  );
+  assert.deepEqual(cursors, [null, 'p1'], 'the third page has only older ones');
+  assert.deepEqual([weeks.length, cut], [78, false]);
+  assert.deepEqual(weeks[0], { start: '2025-06-30', internal: 0, external: 1, automated: 0 });
+  assert.deepEqual(weeks.at(-1), { start: '2026-12-21', internal: 0, external: 1, automated: 1 });
+  assert.ok(calls.every(call => call.url === 'https://api.github.com/graphql'));
+  const query = JSON.parse(String(calls[0]!.options.body)).query;
+  assert.match(query, /orderBy: \{ field: CREATED_AT, direction: DESC \}/);
+  assert.doesNotMatch(query, /states/, 'closed ones count, too');
+});
+
+test('opened issues stop at the limit of a list and say that weeks are missing', async () => {
+  let pages = 0;
+  const { weeks, cut } = await opened({
+    IssuesOpened: () => {
+      const day = 27 - pages++;
+      return openedPage(
+        Array.from({ length: 100 }, () => dated('2026-12-' + String(day).padStart(2, '0') + 'T00:00:00Z')),
+        'i' + pages,
+      );
+    },
+  });
+  assert.equal(pages, 10);
+  assert.deepEqual([weeks, cut], [[{ start: '2026-12-21', internal: 0, external: 700, automated: 0 }], true]);
+});
+
+test('opened issues of another repository, without permission or incomplete are an error', async () => {
+  await assert.rejects(
+    opened({ IssuesOpened: () => openedPage([], null, '2') }, { githubId: 1 }),
+    /now belongs to a different repository/,
+  );
+  // Data next to an error can be partial, so it is not used.
+  const denied = () => ({
+    ...openedPage([dated('2026-12-22T00:00:00Z')]),
+    errors: [
+      { type: 'FORBIDDEN', path: ['repository', 'page'], message: 'Resource not accessible by personal access token' },
+    ],
+  });
+  await assert.rejects(opened({ IssuesOpened: denied }), /the token has no Issues read permission/);
+  await assert.rejects(opened({ PullsOpened: denied }, {}, 'pulls'), /the token has no Pull requests read permission/);
+  for (const nodes of [[null], null])
+    await assert.rejects(opened({ IssuesOpened: () => openedPage(nodes as unknown as object[]) }), /incomplete list/);
+  await assert.rejects(opened({ IssuesOpened: () => openedPage([], 'i1') }), /incomplete list/);
+  const { fetcher, calls } = stub([]);
+  await assert.rejects(createClient('', fetcher).opened(target, 'issues'), /Connect a GitHub token/);
+  assert.equal(calls.length, 0);
+});
+
 test('activity dates come from default-branch commits and only an empty repository leaves them empty', async () => {
   const { patch } = await refresh([
     metrics({

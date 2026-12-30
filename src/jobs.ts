@@ -8,7 +8,7 @@ export type Exclusive = <Result>(run: () => Promise<Result>) => Promise<Result>;
 export type Jobs = ReturnType<typeof createJobs>;
 
 // Everything that sends requests. The token exists only in here: it is never returned, saved or part of a message.
-// Results go to the store, which tells the open pages, so the answers below only sum up what happened, except for `history`.
+// Results go to the store, which tells the open pages, so the answers below only sum up what happened, except for `history` and `opened`.
 // `report` hears how far a sync or a full refresh is.
 export function createJobs(store: Store, fetcher: typeof fetch, exclusive: Exclusive, report: Report) {
   let token = '';
@@ -55,6 +55,14 @@ export function createJobs(store: Store, fetcher: typeof fetch, exclusive: Exclu
     // The downloads of a package over time. Only a repository's page shows them, so they are not saved. Needs no token.
     history: async (registry: 'npm' | 'packagist', packageName: string): Promise<History | null> =>
       await createRegistries(fetcher, store.missing).history(registry, packageName),
+
+    // When the issues or PRs of a repository were opened. Only its page shows this, so it is not saved.
+    async opened(id: string, kind: 'issues' | 'pulls'): Promise<core.OpenedWork> {
+      const github = client();
+      const repo = core.findRepo(await store.all(), id);
+      if (!repo) throw Error('This repository is no longer in the portfolio.');
+      return await github.opened(repo, kind);
+    },
 
     // Every available repository, or those that `ids` names. The user asked for these, so it is like `refresh` for each of them.
     // A sync replaces the `owner/name` id of an entry added by hand, so an older id finds its repository by the name.

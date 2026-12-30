@@ -153,6 +153,70 @@ test('every item is counted in exactly one group', () => {
   assert.deepEqual(core.countWork([]), { internal: 0, external: 0, automated: 0 });
 });
 
+// A Wednesday, so the last full week is the one from Monday, December 21.
+const wednesday = Date.parse('2026-12-30T12:00:00Z');
+const openedAt = (createdAt: string, association = 'NONE', author?: core.WorkItem['author']) => ({
+  createdAt,
+  ...item(association, author),
+});
+
+test('opened work is counted per week from Monday to Sunday and per group, without the week that is not over', () => {
+  const bot = { __typename: 'Bot', login: 'renovate' };
+  const { weeks, cut } = core.openedWeeks(
+    [
+      openedAt('2026-12-28T00:00:00Z'),
+      openedAt('2026-12-27T23:59:59Z', 'OWNER'),
+      openedAt('2026-12-21T00:00:00Z', 'NONE', bot),
+      openedAt('2026-12-21T00:00:00Z'),
+      openedAt('2026-12-20T23:59:59Z', 'NONE', bot),
+      openedAt('2026-12-08T09:00:00Z', 'MEMBER'),
+    ],
+    true,
+    wednesday,
+  );
+  // It starts with the first one ever opened, and a week without any is a zero.
+  assert.deepEqual(weeks, [
+    { start: '2026-12-07', internal: 1, external: 0, automated: 0 },
+    { start: '2026-12-14', internal: 0, external: 0, automated: 1 },
+    { start: '2026-12-21', internal: 1, external: 1, automated: 1 },
+  ]);
+  assert.equal(cut, false);
+});
+
+test('opened work goes back 78 full weeks at most', () => {
+  const items = [openedAt('2026-12-22T00:00:00Z'), openedAt('2025-06-30T00:00:00Z'), openedAt('2025-06-29T23:59:59Z')];
+  const { weeks, cut } = core.openedWeeks(items, false, wednesday);
+  assert.equal(weeks.length, 78);
+  assert.deepEqual(weeks[0], { start: '2025-06-30', internal: 0, external: 1, automated: 0 });
+  assert.equal(cut, false); // There are more, but none of them belongs to these weeks.
+});
+
+test('when not every item of these weeks was read, only the weeks after the oldest one are counted', () => {
+  const items = [openedAt('2026-12-22T00:00:00Z'), openedAt('2026-12-15T00:00:00Z'), openedAt('2026-12-10T00:00:00Z')];
+  const { weeks, cut } = core.openedWeeks(items, false, wednesday);
+  assert.deepEqual(
+    weeks.map(({ start, external }) => [start, external]),
+    [
+      ['2026-12-14', 1],
+      ['2026-12-21', 1],
+    ],
+  );
+  assert.equal(cut, true);
+  assert.deepEqual(core.openedWeeks([openedAt('2026-12-29T00:00:00Z')], false, wednesday), { weeks: [], cut: true });
+});
+
+test('there are no weeks when nothing was opened in them', () => {
+  for (const dates of [[], ['2026-12-29T00:00:00Z'], ['2020-01-01T00:00:00Z']])
+    assert.deepEqual(
+      core.openedWeeks(
+        dates.map(date => openedAt(date)),
+        true,
+        wednesday,
+      ),
+      { weeks: [], cut: false },
+    );
+});
+
 test('release counts use explicit GitHub fields', () => {
   assert.equal(
     core.releaseDownloads([

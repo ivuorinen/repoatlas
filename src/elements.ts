@@ -1,4 +1,4 @@
-import { draw, releasesChart, table, weeksChart, type Chart, type Drawing } from './chart.ts';
+import { draw, openedChart, releasesChart, table, weeksChart, type Chart, type Drawing } from './chart.ts';
 import * as core from './core.ts';
 import type { Progress } from './github.ts';
 import { helpCards, helpLink, topics, type Topic } from './help.ts';
@@ -439,19 +439,47 @@ export class RepoList extends HTMLElement {
   }
 }
 
+// What the charts of a repository's page show. Without a value there is no such chart.
+type Opened = core.OpenedWork | 'loading' | 'offline' | Error;
+export interface PageCharts {
+  history?: History | null | 'loading' | Error; // null: the registry does not know the package.
+  issues?: Opened;
+  pulls?: Opened;
+}
+const openedKinds = [
+  ['issues', 'Issues opened per week', ['issue', 'issues']],
+  ['pulls', 'PRs opened per week', ['PR', 'PRs']],
+] as const;
+// The chart, or a text that says why there is none.
+function openedContent(read: Opened, unit: [string, string]) {
+  const many = unit[1];
+  if (read === 'offline') return 'Connect to GitHub to see when ' + many + ' were opened.';
+  if (read === 'loading') return 'Reading when ' + many + ' were opened…';
+  if (read instanceof Error) return read;
+  if (read.weeks.length) return openedChart(read.weeks, unit);
+  if (read.cut) return 'Too many ' + many + ' were opened to count a full week.';
+  return 'No ' + many + ' were opened in the last ' + core.limits.chartWeeks + ' full weeks.';
+}
+
 export class RepoPage extends HTMLElement {
-  // `history` is undefined when there is no package, and null when its registry does not know it.
-  show(repo: core.Repo | null, back: Link, history?: History | null | 'loading' | Error) {
+  show(repo: core.Repo | null, back: Link, { history, ...opened }: PageCharts = {}) {
     const parts = repo ? pageParts(repo, back) : [];
     const files = repo?.releases.some(release => release.downloads);
     const card = (name: string) =>
-      '<article class="repo-card"><download-chart class="' + name + '"></download-chart></article>';
-    parts.splice(3, 0, ...(history !== undefined ? [card('of-weeks')] : []), ...(files ? [card('of-releases')] : []));
+      '<article class="repo-card"><data-chart class="' + name + '"></data-chart></article>';
+    parts.splice(
+      3,
+      0,
+      // The other two can appear while the page is open. After these, they do not take their places.
+      ...openedKinds.flatMap(([kind]) => (opened[kind] ? [card('of-' + kind)] : [])),
+      ...(history !== undefined ? [card('of-weeks')] : []),
+      ...(files ? [card('of-releases')] : []),
+    );
     patch(this, parts);
     if (!repo) return;
     if (history !== undefined) {
       const registry = repo.registry === 'npm' ? 'npm' : 'Packagist';
-      this.querySelector<DownloadChart>('.of-weeks')!.show(
+      this.querySelector<DataChart>('.of-weeks')!.show(
         'Downloads per week',
         registry + ' package ' + repo.packageName + ', full weeks from Monday to Sunday (UTC)',
         history === 'loading'
@@ -466,16 +494,29 @@ export class RepoPage extends HTMLElement {
       );
     }
     if (files)
-      this.querySelector<DownloadChart>('.of-releases')!.show(
+      this.querySelector<DataChart>('.of-releases')!.show(
         'Downloads per release',
         'Files attached to the newest GitHub releases, counted from publication until the last refresh',
         releasesChart(repo.releases),
       );
+    for (const [kind, title, unit] of openedKinds) {
+      const read = opened[kind];
+      if (!read) continue;
+      const cut = typeof read === 'object' && 'cut' in read && read.cut;
+      this.querySelector<DataChart>('.of-' + kind)!.show(
+        title,
+        'Full weeks from Monday to Sunday (UTC), with those closed by now' +
+          (cut
+            ? '. Earlier weeks are missing: only the newest ' + core.formatNumber(core.limits.listItems) + ' were read'
+            : ''),
+        openedContent(read, [...unit]),
+      );
+    }
   }
 }
 
-// Downloads over time. The pointer, a finger or the arrow keys read single points, and a table has the same numbers.
-export class DownloadChart extends HTMLElement {
+// Numbers over time. The pointer, a finger or the arrow keys read single points, and a table has the same numbers.
+export class DataChart extends HTMLElement {
   #shown = '';
   #chart: Chart | null = null;
   #drawing: Drawing | null = null;
@@ -533,8 +574,18 @@ export class DownloadChart extends HTMLElement {
     const marks = this.#chart?.marks.length
       ? ' <span class="chart-key"><svg width="9" height="8" aria-hidden="true"><path class="chart-mark" d="M0 0h9l-4.5 8z"/></svg> Release</span>'
       : '';
+    const parts = (this.#chart?.parts ?? [])
+      .map(
+        (name, index) =>
+          ' <span class="chart-key"><svg width="9" height="9" aria-hidden="true"><rect class="chart-part-' +
+          index +
+          '" width="9" height="9" rx="2"/></svg> ' +
+          esc(name) +
+          '</span>',
+      )
+      .join('');
     patch(this, [
-      '<div><h2 tabindex="-1">' + esc(title) + '</h2><p class="repo-hint">' + esc(hint) + marks + '</p></div>',
+      '<div><h2 tabindex="-1">' + esc(title) + '</h2><p class="repo-hint">' + esc(hint) + marks + parts + '</p></div>',
       ...(this.#chart
         ? [
             '<div class="chart-plot" tabindex="0" role="slider" aria-label="' +
@@ -544,7 +595,7 @@ export class DownloadChart extends HTMLElement {
           ]
         : [
             '<div class="chart-message"><p role="status">' +
-              esc(failed ? 'The download history could not be read: ' + content.message : content) +
+              esc(failed ? 'This could not be read: ' + content.message : content) +
               '</p>' +
               (failed ? '<button class="button button-small">' + icon('refresh') + 'Try again</button>' : '') +
               '</div>',
@@ -590,10 +641,10 @@ export class DownloadChart extends HTMLElement {
     if (!plot || !this.#chart || !this.#drawing) return;
     if (point !== null) this.#point = point;
     const { label, value, detail } = this.#chart.points[this.#point]!;
-    const downloads = value.toLocaleString('en-US') + (value === 1 ? ' download' : ' downloads');
+    const total = value.toLocaleString('en-US') + ' ' + this.#chart.unit[value === 1 ? 0 : 1];
     const more = !detail ? '' : this.#chart.kind === 'line' ? 'Released ' + detail : detail;
     plot.setAttribute('aria-valuenow', String(this.#point + 1));
-    plot.setAttribute('aria-valuetext', label + ': ' + downloads + (more && '. ' + more));
+    plot.setAttribute('aria-valuetext', label + ': ' + total + (more && '. ' + more));
     const x = this.#drawing.x[this.#point]!;
     const cursor = plot.querySelector('.chart-cursor');
     cursor?.setAttribute('visibility', point === null ? 'hidden' : 'visible');
@@ -608,7 +659,7 @@ export class DownloadChart extends HTMLElement {
       );
     const readout = plot.querySelector<HTMLElement>('.chart-readout')!;
     readout.hidden = point === null;
-    [downloads, label, more].forEach((text, index) => {
+    [total, label, more].forEach((text, index) => {
       readout.children[index]!.textContent = text;
     });
     // Beside the point, on the side with room. Measured from the left edge, because the box gets narrower near the right one.
@@ -848,6 +899,6 @@ export class HelpPage extends HTMLElement {
 }
 
 customElements.define('help-page', HelpPage);
-customElements.define('download-chart', DownloadChart);
+customElements.define('data-chart', DataChart);
 customElements.define('repo-list', RepoList);
 customElements.define('repo-page', RepoPage);
