@@ -666,11 +666,13 @@ export function createClient(token = '', fetcher = fetch, missing: Missing = new
     const tasks = [
       attempt('External issues', async () => {
         const items = await all(group('issues', 'Issues').issues, page(queries.issuesPage, 'Issues'));
-        return { openIssues: items.filter(core.isExternal).length, botIssues: items.filter(core.isBot).length };
+        const { internal, external, automated } = core.countWork(items);
+        return { internalIssues: internal, openIssues: external, botIssues: automated };
       }),
       attempt('External PRs', async () => {
         const items = await all(group('pulls', 'Pull requests').pullRequests, page(queries.pullsPage, 'Pull requests'));
-        return { openPrs: items.filter(core.isExternal).length, botPrs: items.filter(core.isBot).length };
+        const { internal, external, automated } = core.countWork(items);
+        return { internalPrs: internal, openPrs: external, botPrs: automated };
       }),
       attempt('Releases', async () => {
         const { latestRelease, releases } = group('releases', 'Contents');

@@ -16,6 +16,8 @@ export const numericFields = [
   'forks',
   'watchers',
   'registryDependents',
+  'internalIssues',
+  'internalPrs',
   'botIssues',
   'botPrs',
   'commitsSinceRelease',
@@ -255,7 +257,7 @@ export function recommendDecision(
     return {
       decision: 'ARCHIVE',
       reason:
-        'No usage, open work, or upkeep for at least ' +
+        'No usage, open external work, or upkeep for at least ' +
         limits.unusedDays +
         ' days. ' +
         unentered +
@@ -332,7 +334,7 @@ function majorChange(repo: Repo, basis: DecisionBasis, now: number, context?: Po
     !ageAtLeast(upkeepDate(basis), recordedAt, limits.unusedDays) &&
     recommendDecision(repo, now, context).decision === 'ARCHIVE'
   )
-    return 'The repository became inactive for a year with no recorded usage or open work.';
+    return 'The repository became inactive for a year with no recorded usage or open external work.';
   return '';
 }
 
@@ -672,6 +674,8 @@ export function isArchiveCandidate(repo: Repo): boolean {
 export function backlog(repo: Repo): number {
   return (repo.openIssues ?? 0) + (repo.openPrs ?? 0);
 }
+const internalWork = (repo: Repo) => (repo.internalIssues ?? 0) + (repo.internalPrs ?? 0);
+const automatedWork = (repo: Repo) => (repo.botIssues ?? 0) + (repo.botPrs ?? 0);
 
 // The kinds of repository there are. A plain repository is a source; the filter has no 'archived', because that is a view.
 export const repoTypes = ['public', 'private', 'internal', 'source', 'fork', 'template', 'mirror', 'archived'] as const;
@@ -729,6 +733,8 @@ export function selectRepos(
   return filtered.sort((a, b) => {
     if (sort === 'name') return nameOrder(a, b);
     if (sort === 'backlog') return backlog(b) - backlog(a) || nameOrder(a, b);
+    if (sort === 'internal') return internalWork(b) - internalWork(a) || nameOrder(a, b);
+    if (sort === 'automated') return automatedWork(b) - automatedWork(a) || nameOrder(a, b);
     if (sort === 'downloads') return (b.registryDownloads ?? -1) - (a.registryDownloads ?? -1) || nameOrder(a, b);
     if (sort === 'updated')
       return (Date.parse(activityDate(b)) || 0) - (Date.parse(activityDate(a)) || 0) || nameOrder(a, b);
@@ -904,12 +910,17 @@ export interface WorkflowRun {
 
 const botName = (value: string | null | undefined) => /\[bot\]$/i.test(value ?? '');
 
-export function isBot(item: WorkItem): boolean {
-  return item.author?.__typename === 'Bot' || botName(item.author?.login);
+// Who opened an issue or a PR: someone who belongs to the repository, anyone else, or a bot, whatever its rights are.
+export type WorkGroup = 'internal' | 'external' | 'automated';
+export function groupOf(item: WorkItem): WorkGroup {
+  if (item.author?.__typename === 'Bot' || botName(item.author?.login)) return 'automated';
+  return ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(item.authorAssociation) ? 'internal' : 'external';
 }
 
-export function isExternal(item: WorkItem): boolean {
-  return !isBot(item) && !['OWNER', 'MEMBER', 'COLLABORATOR'].includes(item.authorAssociation);
+export function countWork(items: readonly WorkItem[]): Record<WorkGroup, number> {
+  const counts = { internal: 0, external: 0, automated: 0 };
+  for (const item of items) counts[groupOf(item)]++;
+  return counts;
 }
 
 // GitHub lists commits newest first. GraphQL types a bot's commit account as a user, so only the [bot] suffix tells them apart.

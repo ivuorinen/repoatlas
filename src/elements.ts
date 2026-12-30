@@ -158,6 +158,9 @@ function cells(repo: core.Repo): string[] {
       : '';
   const security = repo.dependabotOpen == null ? '' : ' · ' + core.formatNumber(repo.dependabotOpen) + ' alerts';
   const url = 'https://github.com/' + encodeURIComponent(repo.owner) + '/' + encodeURIComponent(repo.name);
+  // A number stays on one line with its word.
+  const work = (issues: number | null, prs: number | null) =>
+    core.formatNumber(issues) + '&nbsp;issues · ' + core.formatNumber(prs) + '&nbsp;PRs';
   return [
     '<td><div class="repo-name"><span class="repo-avatar">' +
       esc(initials) +
@@ -193,11 +196,12 @@ function cells(repo: core.Repo): string[] {
       ' downloads' +
       esc(latest) +
       '</div></td>',
+    '<td><div class="metrics-main">' + work(repo.openIssues, repo.openPrs) + '</div></td>',
     '<td><div class="metrics-main">' +
-      core.formatNumber(repo.openIssues) +
-      ' issues · ' +
-      core.formatNumber(repo.openPrs) +
-      ' PR</div></td>',
+      work(repo.internalIssues, repo.internalPrs) +
+      '</div><div class="metrics-sub">Automated: ' +
+      work(repo.botIssues, repo.botPrs) +
+      '</div></td>',
     '<td>' + pill(repo) + '<div class="metrics-sub">' + esc(security.replace(/^ · /, '')) + '</div></td>',
     '<td><div class="metrics-main">' +
       core.formatAge(core.activityDate(repo)) +
@@ -289,6 +293,8 @@ function pageParts(repo: core.Repo, back: Link): string[] {
     ['forks', number(repo.forks)],
     ['external-issues', number(repo.openIssues)],
     ['external-prs', number(repo.openPrs)],
+    ['internal-issues', number(repo.internalIssues)],
+    ['internal-prs', number(repo.internalPrs)],
     ['automated-issues', number(repo.botIssues)],
     ['automated-prs', number(repo.botPrs)],
     ['dependabot-alerts', alerts],

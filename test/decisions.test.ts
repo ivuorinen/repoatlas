@@ -140,6 +140,16 @@ test('recommendation rules apply in order with bots, deprecation and CI', () => 
   assert.equal(core.recommendDecision(repo({ botPrs: 4 }), now, context).decision, 'KEEP');
 });
 
+test('work by people inside the repository changes no decision, and the reasons name the work they mean', () => {
+  const internal = { internalIssues: 30, internalPrs: 30 };
+  assert.equal(core.recommendDecision(repo(internal), now, context).decision, 'KEEP');
+  const archived = core.recommendDecision(unused(internal), now, context);
+  assert.equal(archived.decision, 'ARCHIVE');
+  assert.match(archived.reason, /^No usage, open external work, or upkeep /);
+  const kept = core.setDecision(repo(), 'KEEP', 'automatic', '', now, context);
+  assert.equal(core.reconcileDecision({ ...kept, ...internal }, now, context).decision, 'KEEP');
+});
+
 test('the inactivity archive rule counts unentered usage as none but needs every value the app reads', () => {
   const recorded = core.recommendDecision(unused(), now, context);
   assert.equal(recorded.decision, 'ARCHIVE');
@@ -325,7 +335,7 @@ test('commit dates filled after a decision are never read as becoming inactive',
   assert.equal(recent.decisionSource, 'manual');
   const inactive = core.reconcileDecision(recent, now + 70 * day, context);
   assert.equal(inactive.decision, 'ARCHIVE');
-  assert.match(inactive.decisionReason, /^The repository became inactive for a year/);
+  assert.match(inactive.decisionReason, /^The repository became inactive for a year .* or open external work\./);
 });
 
 test('starred status is recorded and compared only once every repository has known stars', () => {

@@ -1172,6 +1172,10 @@ download-chart h2:focus {
   background-repeat: no-repeat;
   background-position: right 8px center;
 }
+/* Otherwise its longest option makes the column twice as wide as any decision needs. */
+td .decision-select {
+  width: 140px;
+}
 .decision-KEEP {
   color: var(--keep-text);
   background: var(--keep-bg);

@@ -38,7 +38,7 @@ During a sync, missing repositories are checked individually and removed from th
 
 The initial examples are fictional. Clear them from the banner before building your own portfolio.
 
-GitHub provides repository metadata and type (visibility, fork, template, mirror), stars, watchers, license, topics, open external issues and PRs, release asset download counts, the release GitHub marks as latest, and the number of commits on the default branch since that release. Issues and PRs opened by bots such as Dependabot and Renovate are not external work: they are counted separately as automated issues and PRs. Activity is the last commit by a person on the default branch; upkeep is the last commit of any kind there, including merged bot PRs. Significant releases, dependents, internal users, and container image downloads are recorded manually. For container images hosted on GitHub Packages, enter the all-time total shown on the package page: no GitHub API returns that count. Image downloads count as evidence of use for the archive rule, but not in the usage-change rules, because an all-time total only grows.
+GitHub provides repository metadata and type (visibility, fork, template, mirror), stars, watchers, license, topics, open issues and PRs, release asset download counts, the release GitHub marks as latest, and the number of commits on the default branch since that release. Open issues and PRs are counted in three groups: external ones, internal ones from the people of the repository, and automated ones from bots such as Dependabot and Renovate. The list shows the external ones in one column and the other two in the next, and can be sorted by each group. Only external work and automated PRs influence recommendations. Activity is the last commit by a person on the default branch; upkeep is the last commit of any kind there, including merged bot PRs. Significant releases, dependents, internal users, and container image downloads are recorded manually. For container images hosted on GitHub Packages, enter the all-time total shown on the package page: no GitHub API returns that count. Image downloads count as evidence of use for the archive rule, but not in the usage-change rules, because an all-time total only grows.
 
 Package registries provide usage for published repositories:
 
@@ -51,7 +51,7 @@ A package the registry does not know, for example because it was never published
 
 The chart of weekly downloads is not saved. It is read when you open the repository's page, and kept until you reload the app.
 
-GitHub author associations of OWNER, MEMBER, and COLLABORATOR are treated as internal. Other values are counted as external. This is an estimate based on the association reported by GitHub. Each list is limited to 1,000 items. When that limit is exceeded, the previous metric is retained and a warning is shown. The same applies to release downloads when one release has more than 100 files. Values that could not be read keep their previous state, and the warning says why.
+GitHub author associations of OWNER, MEMBER, and COLLABORATOR are treated as internal. Other values are counted as external. This is an estimate based on the association reported by GitHub, which is the one of today, not the one from when the issue or PR was opened. Each list is limited to 1,000 items. When that limit is exceeded, the previous metric is retained and a warning is shown. The same applies to release downloads when one release has more than 100 files. Values that could not be read keep their previous state, and the warning says why.
 
 ## GitHub token and privacy
 
@@ -60,8 +60,8 @@ Open the GitHub connection using the key button, which has an amber border while
 | Permission | Used for | Needed |
 | --- | --- | --- |
 | Metadata: read | Repository list, type, stars, watchers, forks, topics | Yes; every fine-grained token includes it |
-| Issues: read | External and automated issues | Yes |
-| Pull requests: read | External and automated PRs | Yes |
+| Issues: read | Open issues | Yes |
+| Pull requests: read | Open PRs | Yes |
 | Contents: read | Default branch, commits, releases, and registry detection from `package.json` and `composer.json` | Yes |
 | Dependabot alerts: read | Dependabot alerts, which must also be enabled on GitHub | Only for the Dependabot option |
 | Actions: read | CI status | Only for the CI option |
