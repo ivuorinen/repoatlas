@@ -3,6 +3,7 @@ import { busy, createBackground } from './background.ts';
 import {
   HelpPage,
   NoticeList,
+  type PageCharts,
   RepoList,
   RepoPage,
   reveal,
@@ -13,8 +14,8 @@ import {
 } from './elements.ts';
 import type { Reading, RefreshOptions } from './github.ts';
 import { topics, viewTexts, type Topic } from './help.ts';
+import type { Jobs } from './jobs.ts';
 import { markRead, merge, newest, record, type Notice, type Outcome, type Task } from './notices.ts';
-import type { History } from './registries.ts';
 import { oldAccounts, oldRepos, openStore, type Store } from './store.ts';
 
 const syncInterval = core.limits.syncMinutes * 60000;
@@ -490,23 +491,36 @@ function leavePage() {
   history.replaceState(null, '', viewHash());
 }
 
-// The download history of each package whose page was opened, until the page is reloaded. null: the registry does not know it.
-// A failed one is read again when the user asks for it.
-const histories = new Map<string, History | null | 'loading' | Error>();
-function historyOf(repo: core.Repo) {
-  const { registry, packageName } = repo;
-  if (registry === 'none' || !packageName || repo.id.startsWith('demo-')) return undefined;
-  const key = registry + ':' + packageName;
-  const known = histories.get(key);
-  if (known !== undefined) return known;
-  histories.set(key, 'loading');
-  call('history', registry, packageName)
-    .catch((error: Error) => error)
-    .then(answer => {
-      histories.set(key, answer);
-      render();
-    });
-  return 'loading';
+// What the charts of the opened pages show, until the page is reloaded. A failed one is read again when the user asks for it
+// or connects to GitHub.
+const readings = new Map<string, unknown>();
+function forgetFailures() {
+  for (const [key, answer] of readings) if (answer instanceof Error) readings.delete(key);
+}
+function reading<Name extends 'history' | 'opened'>(name: Name, ...args: Parameters<Jobs[Name]>) {
+  const key = [name, ...args].join(':');
+  if (!readings.has(key)) {
+    readings.set(key, 'loading');
+    call(name, ...args)
+      .catch((error: Error) => error)
+      .then(answer => {
+        readings.set(key, answer);
+        render();
+      });
+  }
+  return readings.get(key) as Awaited<ReturnType<Jobs[Name]>> | 'loading' | Error;
+}
+function readingsOf({ id, registry, packageName, unavailable }: core.Repo): PageCharts {
+  if (id.startsWith('demo-')) return {};
+  // What was read stays when the connection is closed. A failure does not: only a new connection can help then.
+  const work = (kind: 'issues' | 'pulls') => {
+    const known = readings.get('opened:' + id + ':' + kind);
+    return login || (known && !(known instanceof Error)) ? reading('opened', id, kind) : 'offline';
+  };
+  return {
+    ...(registry !== 'none' && packageName ? { history: reading('history', registry, packageName) } : {}),
+    ...(unavailable ? {} : { issues: work('issues'), pulls: work('pulls') }),
+  };
 }
 
 // The top bar is one line. When the menu does not fit, its texts become tooltips. When that is not enough, the app's name
@@ -630,7 +644,7 @@ function render() {
   $('repoPage', RepoPage).show(
     current ?? null,
     { href: viewHash(), text: view === 'overview' ? 'All repositories' : meta[1] },
-    current ? historyOf(current) : undefined,
+    current ? readingsOf(current) : {},
   );
   showRunning();
   // Move focus only when a page opens, not when the open page shows a change.
@@ -643,7 +657,7 @@ function render() {
 }
 window.addEventListener('hashchange', render);
 $('repoPage').addEventListener('retry', () => {
-  for (const [key, history] of histories) if (history instanceof Error) histories.delete(key);
+  forgetFailures();
   render();
 });
 
@@ -1002,6 +1016,7 @@ $('connectionForm').addEventListener('submit', async event => {
       const user = await call('connect', token, chosen);
       login = user;
       options = chosen;
+      forgetFailures();
       autoSyncPreference = $('autoSync', HTMLInputElement).checked;
       lastSyncAt = 0;
       if (!autoSyncPreference) await setAutoSync(user.toLowerCase(), false);

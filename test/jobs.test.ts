@@ -104,6 +104,7 @@ test('nothing is sent before a token is connected', async () => {
     () => jobs.sync(),
     () => jobs.refresh('gh-1'),
     () => jobs.refreshAll(),
+    () => jobs.opened('gh-1', 'issues'),
     () => jobs.connect('', {}),
   ])
     await assert.rejects(run, /Connect a GitHub token/);
@@ -194,6 +195,24 @@ test('the download history needs no token and saves nothing', async () => {
   assert.deepEqual(calls.map(call => new URL(call.url).hostname).sort(), ['api.npmjs.org', 'registry.npmjs.org']);
   assert.ok(calls.every(call => !call.authorization));
   assert.deepEqual(await store.all(), before);
+});
+
+test('when issues and PRs were opened is read for one repository, and nothing is saved', async () => {
+  const jobs = await start([entry(1, 'one')], call =>
+    /Opened$/.test(call.operation)
+      ? response({ data: { repository: { fullDatabaseId: '1', page: list([]) } } })
+      : undefined,
+  );
+  await jobs.connect('first-token', {});
+  const before = await store.all();
+  assert.deepEqual(await jobs.opened('gh-1', 'issues'), { weeks: [], cut: false });
+  assert.deepEqual(await jobs.opened('gh-1', 'pulls'), { weeks: [], cut: false });
+  assert.deepEqual(
+    calls.slice(1).map(call => call.operation + ' ' + call.name),
+    ['IssuesOpened one', 'PullsOpened one'],
+  );
+  assert.deepEqual(await store.all(), before);
+  await assert.rejects(jobs.opened('gh-9', 'issues'), /no longer in the portfolio/);
 });
 
 test('a full refresh reads what is available, decides at the end and stops at a rate limit', async () => {

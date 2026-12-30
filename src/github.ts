@@ -50,6 +50,10 @@ type PageQuery<Node> = TadaDocumentNode<
   { repository: { page: Connection<Node> } | null },
   { owner: string; name: string; after: string }
 >;
+type OpenedQuery = TadaDocumentNode<
+  ResultOf<typeof queries.issuesOpened> | ResultOf<typeof queries.pullsOpened>,
+  { owner: string; name: string; after?: string | null }
+>;
 
 class GitHubError extends Error {
   rateLimited: boolean;
@@ -746,5 +750,38 @@ export function createClient(token = '', fetcher = fetch, missing: Missing = new
     if (Object.keys(patch).length) patch.refreshed = new Date().toISOString();
     return { patch, warnings, permissions: [...permissions], rateLimited };
   }
-  return { verify, refresh, refreshMany, syncOwned, importPublic };
+
+  // When the issues or PRs of the last weeks were opened, and by whom. Reads the newest first, until the weeks are complete or
+  // the limit of a list is reached.
+  async function opened(
+    repo: core.Slug & Partial<core.Repo>,
+    kind: 'issues' | 'pulls',
+    now = Date.now(),
+  ): Promise<core.OpenedWork> {
+    if (!token) throw Error('Connect a GitHub token first.');
+    const [document, permission] = (
+      kind === 'issues' ? [queries.issuesOpened, 'Issues'] : [queries.pullsOpened, 'Pull requests']
+    ) as [OpenedQuery, string];
+    const read = async (after: string | null) => {
+      const { data, errors } = await graphql(document, { owner: repo.owner, name: repo.name, after });
+      if (errors[0]) throw failure(errors[0], permission);
+      if (!data?.repository) throw Error('GitHub returned an unexpected response.');
+      // GraphQL follows renames, so a reused name can lead to a different repository than the stored one.
+      if (repo.githubId && core.cleanNumber(data.repository.fullDatabaseId) !== repo.githubId)
+        throw Error('this name now belongs to a different repository.');
+      const { nodes, pageInfo } = data.repository.page;
+      if (!nodes || nodes.includes(null) || (pageInfo.hasNextPage && !(nodes.length && pageInfo.endCursor)))
+        throw Error('GitHub returned an incomplete list.');
+      return { nodes: nodes as (core.WorkItem & { createdAt: string })[], pageInfo };
+    };
+    const start = core.monday(now) - core.limits.chartWeeks * core.week;
+    let page = await read(null);
+    const items = page.nodes;
+    while (page.pageInfo.hasNextPage && items.length < maxItems && Date.parse(items.at(-1)!.createdAt) >= start) {
+      page = await read(page.pageInfo.endCursor);
+      items.push(...page.nodes);
+    }
+    return core.openedWeeks(items, !page.pageInfo.hasNextPage, now);
+  }
+  return { verify, refresh, refreshMany, syncOwned, importPublic, opened };
 }

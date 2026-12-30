@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chartHeight, draw, releasesChart, table, weeksChart, type Chart } from '../src/chart.ts';
+import { chartHeight, draw, openedChart, releasesChart, table, weeksChart, type Chart } from '../src/chart.ts';
 
 const day = 86400000;
 const first = Date.parse('2025-06-23');
@@ -17,6 +17,11 @@ const releases = (count: number, value = (index: number) => index) =>
     prerelease: index === 0,
     downloads: value(index),
   }));
+const opened = (count: number, value = (index: number) => [index, 1, index % 3]) =>
+  weeks(count).map(({ start }, index) => {
+    const [internal, external, automated] = value(index) as [number, number, number];
+    return { start, internal, external, automated };
+  });
 const texts = (svg: string, style: string) =>
   [...svg.matchAll(RegExp('<text class="chart-' + style + '"[^>]*>([^<]*)</text>', 'g'))].map(match => match[1]!);
 
@@ -46,6 +51,7 @@ test('any number of weeks and releases can be drawn at any width', () => {
     for (const count of [0, 1, 2, 9, 10, 30, 78])
       check(weeksChart({ weeks: weeks(count), versions: count ? [version('1.0.0', 0)] : [] }), width);
     for (const count of [0, 1, 2, 25, 100]) check(releasesChart(releases(count)), width);
+    for (const count of [0, 1, 2, 9, 10, 30, 78]) check(openedChart(opened(count), ['issue', 'issues']), width);
   }
   assert.doesNotMatch(check(weeksChart({ weeks: weeks(1), versions: [] }), 700).svg, /chart-line/); // One point is a dot.
   assert.match(check(weeksChart({ weeks: weeks(2), versions: [] }), 700).svg, /chart-line/);
@@ -181,6 +187,83 @@ test('each date belongs to the name above it, and the newest release has both', 
       'the newest one',
     );
   }
+});
+
+test('opened work becomes one bar per week, stacked by who opened it', () => {
+  const chart = openedChart(
+    opened(
+      3,
+      index =>
+        [
+          [4, 2, 6],
+          [0, 0, 3],
+          [0, 0, 0],
+        ][index]!,
+    ),
+    ['PR', 'PRs'],
+  );
+  assert.deepEqual(
+    chart.points.map(point => [point.label, point.value, point.detail]),
+    [
+      ['Jun 23 – 29, 2025', 12, '4\u00a0internal · 2\u00a0external · 6\u00a0automated'],
+      ['Jun 30 – Jul 6, 2025', 3, '0\u00a0internal · 0\u00a0external · 3\u00a0automated'],
+      ['Jul 7 – 13, 2025', 0, '0\u00a0internal · 0\u00a0external · 0\u00a0automated'],
+    ].map(([label, value, detail]) => [String(label).replace(/ – /g, '\u2009–\u2009'), value, detail]),
+  );
+  // The key of the chart names the parts in the order in which the points have them.
+  assert.deepEqual(chart.parts, ['Internal', 'External', 'Automated']);
+  assert.deepEqual(chart.points[0]!.parts, [4, 2, 6]);
+  const { svg, y } = check(chart, 700);
+  const parts = [...svg.matchAll(/class="chart-bar chart-part-(\d)" data-point="(\d)"[^>]* d="([^"]+)"/g)];
+  assert.deepEqual(
+    parts.map(match => match[2] + '/' + match[1]),
+    ['0/0', '0/1', '0/2', '1/2'],
+    'nothing is drawn for zero',
+  );
+  assert.deepEqual(texts(svg, 'value'), ['12']);
+  // The parts of a week are as high as its total, and each begins where the one below it ends, except for the gap between them.
+  const floor = chartHeight - 24;
+  const scale = (floor - y[0]!) / 12;
+  const edges = parts.map(match => {
+    const [, bottom, up, round] = /^M[\d.]+ ([\d.]+)v(-?[\d.]+)q0 (-?[\d.]+)/.exec(match[3]!)!.map(Number);
+    return [bottom!, bottom! + up! + round!];
+  });
+  const expected = [
+    [floor, floor - 4 * scale + 2],
+    [floor - 4 * scale, floor - 6 * scale + 2],
+    [floor - 6 * scale, y[0]!],
+    [floor, y[1]!],
+  ];
+  for (const [index, [bottom, top]] of edges.entries()) {
+    assert.ok(Math.abs(bottom! - expected[index]![0]!) < 0.2, 'bottom of part ' + index);
+    assert.ok(Math.abs(top! - expected[index]![1]!) < 0.2, 'top of part ' + index);
+  }
+});
+
+test('the table of opened work has a column per group and the total', () => {
+  const html = table(
+    openedChart(
+      opened(
+        2,
+        index =>
+          [
+            [4, 2, 1234],
+            [0, 0, 3],
+          ][index]!,
+      ),
+      ['issue', 'issues'],
+    ),
+  );
+  assert.deepEqual(
+    [...html.matchAll(/<th scope="col"[^>]*>([^<]+)/g)].map(match => match[1]),
+    ['Week', 'Internal', 'External', 'Automated', 'Total'],
+  );
+  const rows = html.split('<tr>').slice(2);
+  const numbers = rows.map(row => [...row.matchAll(/<td[^>]*>([^<]+)/g)].map(match => match[1]));
+  assert.deepEqual(numbers, [
+    ['0', '0', '3', '3'],
+    ['4', '2', '1,234', '1,240'],
+  ]);
 });
 
 test('names from outside are escaped in the chart and in the table', () => {

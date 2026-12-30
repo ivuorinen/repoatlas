@@ -7,7 +7,7 @@ import * as queries from '../src/queries.ts';
 const documents = Object.entries(queries as unknown as Record<string, string>);
 
 test('every query is valid against the published GitHub schema', () => {
-  assert.equal(documents.length, 7);
+  assert.equal(documents.length, 9);
   for (const [name, source] of documents)
     assert.deepEqual(
       validate(source).map(error => error.message),

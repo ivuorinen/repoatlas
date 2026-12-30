@@ -989,11 +989,11 @@ type-filter:empty {
   position: absolute;
   inset: -5px;
 }
-download-chart {
+data-chart {
   --chart: light-dark(#476df5, #6485ff);
   display: block;
 }
-download-chart h2:focus {
+data-chart h2:focus {
   outline: none;
 }
 .chart-key {
@@ -1055,6 +1055,16 @@ download-chart h2:focus {
 .chart-bar {
   fill: var(--chart);
 }
+/* Tell the three apart for color-blind people, too, and have a contrast of 3:1 in both themes. */
+.chart-part-0 {
+  fill: var(--chart);
+}
+.chart-part-1 {
+  fill: #c98316;
+}
+.chart-part-2 {
+  fill: #13a78b;
+}
 .chart-bar.active {
   opacity: 0.65;
 }
@@ -1084,6 +1094,7 @@ download-chart h2:focus {
   font-size: 13px;
 }
 .chart-table {
+  overflow-x: auto;
   margin-top: 8px;
   font-size: 12px;
 }
@@ -1116,7 +1127,8 @@ download-chart h2:focus {
   color: var(--label);
   font-weight: 600;
 }
-.chart-table td:nth-child(2) {
+.chart-table td:nth-child(2),
+.chart-table .number {
   text-align: right;
 }
 .repo-hint {

@@ -12,7 +12,7 @@ There are three ways to add repositories:
 - **By username, without a token:** open the GitHub connection and enter the name of a user or an organization. This imports the public repositories with their types, stars, and npm or Packagist packages. Issues, PRs, releases, and activity need a token. Import again to update them.
 - **One at a time:** add a repository by its GitHub identifier. Without a token it is saved with the details you enter.
 
-Select a repository's name to open its page: everything recorded about it, including type, topics, license, package links, the decision with its earlier ones, and every metric with when it was last read. For an npm or Packagist package, a chart shows the downloads of each full week over the last year and a half, with a mark for each release. For GitHub releases with attached files, another one shows the downloads of each of the newest 100. The page has its own address, which can be bookmarked and survives reloads and renames. Going back returns to the list with its search, filters, and sort unchanged.
+Select a repository's name to open its page: everything recorded about it, including type, topics, license, package links, the decision with its earlier ones, and every metric with when it was last read. For an npm or Packagist package, a chart shows the downloads of each full week over the last year and a half, with a mark for each release. For GitHub releases with attached files, another one shows the downloads of each of the newest 100. Two more charts show how many issues and PRs were opened in each of the last 78 full weeks by the people of the repository, by others, and by bots. They need a token, are read when the page opens, and are not saved. The page has its own address, which can be bookmarked and survives reloads and renames. Going back returns to the list with its search, filters, and sort unchanged.
 
 The bell in the top bar shows how many notifications are unread and opens the list of the last 100, newest first. It has the results of syncs, full refreshes and imports by username, what failed, and lost connections. Mark one or all of them as read, or close a notification on the screen, which marks it as read, too. One that disappears by itself stays unread. The list is kept after a reload and is the same in every tab.
 
@@ -51,7 +51,7 @@ A package the registry does not know, for example because it was never published
 
 The chart of weekly downloads is not saved. It is read when you open the repository's page, and kept until you reload the app.
 
-GitHub author associations of OWNER, MEMBER, and COLLABORATOR are treated as internal. Other values are counted as external. This is an estimate based on the association reported by GitHub, which is the one of today, not the one from when the issue or PR was opened. Each list is limited to 1,000 items. When that limit is exceeded, the previous metric is retained and a warning is shown. The same applies to release downloads when one release has more than 100 files. Values that could not be read keep their previous state, and the warning says why.
+GitHub author associations of OWNER, MEMBER, and COLLABORATOR are treated as internal. Other values are counted as external. This is an estimate based on the association reported by GitHub, which is the one of today, not the one from when the issue or PR was opened. Each list of open issues or PRs is limited to 1,000 items. When that limit is exceeded, the previous metric is retained and a warning is shown. The same applies to release downloads when one release has more than 100 files. The charts of opened issues and PRs read at most the newest 1,000 of each and leave out the weeks before those. Values that could not be read keep their previous state, and the warning says why.
 
 ## GitHub token and privacy
 
@@ -60,8 +60,8 @@ Open the GitHub connection using the key button, which has an amber border while
 | Permission | Used for | Needed |
 | --- | --- | --- |
 | Metadata: read | Repository list, type, stars, watchers, forks, topics | Yes; every fine-grained token includes it |
-| Issues: read | Open issues | Yes |
-| Pull requests: read | Open PRs | Yes |
+| Issues: read | Open issues, and when issues were opened | Yes |
+| Pull requests: read | Open PRs, and when PRs were opened | Yes |
 | Contents: read | Default branch, commits, releases, and registry detection from `package.json` and `composer.json` | Yes |
 | Dependabot alerts: read | Dependabot alerts, which must also be enabled on GitHub | Only for the Dependabot option |
 | Actions: read | CI status | Only for the CI option |
@@ -87,7 +87,7 @@ Node.js 24 or newer is required. The published page contains no third-party code
 | `src/core.ts` | Data model, filtering, and metric handling |
 | `src/help.ts` | The explanations on the Help page |
 | `src/elements.ts` | The parts of the page that show data, as custom elements |
-| `src/chart.ts` | The download charts |
+| `src/chart.ts` | The charts |
 | `src/queries.ts` | GitHub GraphQL queries |
 | `src/github.ts` | GitHub requests, repository sync, and import by username |
 | `src/registries.ts` | Requests to npm, Packagist, and deps.dev, and for the package files of public repositories |

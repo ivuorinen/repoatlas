@@ -404,7 +404,11 @@ export function helpCards(n: Limits = core.limits): string[] {
         number(n.metricsHours) +
         ' hours at the earliest. A refresh that you start does not wait. On a repository’s page, the button in the top bar refreshes only that repository. What you entered in a field that the app reads itself is replaced.</p><p>Without a token, importing by username reads the types, stars and packages of public repositories. Import again to update them. The other values need a token.</p><p>Lists of more than ' +
         number(n.listItems) +
-        ' issues, PRs or releases are not counted; the previous value stays.</p><p>The bell in the top bar opens the last ' +
+        ' issues, PRs or releases are not counted; the previous value stays.</p><p>The charts per week on a repository’s page are read when you open it. They show up to ' +
+        number(n.chartWeeks) +
+        ' full weeks, from Monday to Sunday (UTC). The ones of opened issues and PRs need a token and include what is closed by now. When more than ' +
+        number(n.listItems) +
+        ' were opened in that time, the earlier weeks are left out.</p><p>The bell in the top bar opens the last ' +
         number(n.notices) +
         ' notifications about syncs, refreshes and imports. <b>Retry</b> repeats what failed, and a refresh only for the repositories that failed. A failure leaves the list when the same succeeds later.</p>',
     ),

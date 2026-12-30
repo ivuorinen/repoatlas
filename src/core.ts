@@ -46,6 +46,7 @@ export const limits = {
   metricsPerSync: 50,
   metricsHours: 6,
   listItems: 1000,
+  chartWeeks: 78,
   notices: 100, // Kept in the list of notifications.
 } as const;
 
@@ -917,10 +918,48 @@ export function groupOf(item: WorkItem): WorkGroup {
   return ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(item.authorAssociation) ? 'internal' : 'external';
 }
 
-export function countWork(items: readonly WorkItem[]): Record<WorkGroup, number> {
+export type WorkCounts = Record<WorkGroup, number>;
+export function countWork(items: readonly WorkItem[]): WorkCounts {
   const counts = { internal: 0, external: 0, automated: 0 };
   for (const item of items) counts[groupOf(item)]++;
   return counts;
+}
+
+export const day = 86400000;
+export const week = 7 * day;
+export const isoDate = (time: number) => new Date(time).toISOString().slice(0, 10);
+// The start of a week: Monday, 0:00 UTC.
+export function monday(time: number): number {
+  const midnight = Math.floor(time / day) * day;
+  return midnight - ((new Date(midnight).getUTCDay() + 6) % 7) * day;
+}
+
+// How many issues or PRs each group opened per week. `cut`: weeks are missing, because there were too many to read.
+export interface OpenedWork {
+  weeks: ({ start: string } & WorkCounts)[];
+  cut: boolean;
+}
+// `items` are the newest ones, newest first, and `all` tells whether there are no others. Counts the last full weeks from the
+// first item on, but no week that was not read completely.
+export function openedWeeks(
+  items: readonly (WorkItem & { createdAt: string })[],
+  all: boolean,
+  now = Date.now(),
+): OpenedWork {
+  const end = monday(now);
+  const start = end - limits.chartWeeks * week;
+  const oldest = items.length ? Date.parse(items.at(-1)!.createdAt) : end;
+  const cut = !all && oldest >= start;
+  const byWeek = new Map<number, WorkItem[]>();
+  for (const item of items) {
+    const at = monday(Date.parse(item.createdAt));
+    byWeek.set(at, [...(byWeek.get(at) ?? []), item]);
+  }
+  const weeks: OpenedWork['weeks'] = [];
+  for (let at = Math.max(start, monday(oldest) + (cut ? week : 0)); at < end; at += week)
+    weeks.push({ start: isoDate(at), ...countWork(byWeek.get(at) ?? []) });
+  const some = weeks.some(({ internal, external, automated }) => internal + external + automated > 0);
+  return { weeks: some ? weeks : [], cut };
 }
 
 // GitHub lists commits newest first. GraphQL types a bot's commit account as a user, so only the [bot] suffix tells them apart.

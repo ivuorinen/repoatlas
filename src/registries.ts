@@ -21,13 +21,7 @@ export interface Missing {
   delete(address: string): unknown;
 }
 
-const day = 86400000;
-const week = 7 * day;
-const date = (time: number) => new Date(time).toISOString().slice(0, 10);
-function monday(time: number): number {
-  const midnight = Math.floor(time / day) * day;
-  return midnight - ((new Date(midnight).getUTCDay() + 6) % 7) * day;
-}
+const { day, week, monday, isoDate: date } = core;
 
 export class HttpError extends Error {
   status: number;
@@ -198,7 +192,7 @@ export function createRegistries(fetcher: typeof fetch, missing: Missing, again 
     const name = packageName.trim();
     if (!core.validPackageName(registry, name)) throw Error('Invalid package name.');
     const end = monday(now - day);
-    const start = end - 78 * week;
+    const start = end - core.limits.chartWeeks * week;
     const downloads = new Map<number, number>();
     const add = (label: unknown, count: unknown) => {
       const at = monday(Date.parse(String(label)));
