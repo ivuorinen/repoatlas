@@ -13,6 +13,8 @@
   },
   // It would sort the imports, and their order is the order in which the modules run.
   "assist": { "enabled": false },
+  // Refuses everything without a written type.
+  "plugins": ["./types.grit"],
   "linter": {
     "rules": {
       "style": {

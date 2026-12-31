@@ -3,10 +3,19 @@
 node = ["26", "24"] # The first is the one in use. CI tests both, and mise.lock has the exact versions.
 rumdl = "0.4.4"
 arbitre = "3.2.0"
+prek = "0.6.2"
 
 [tasks.lint]
 description = "Check the Markdown files and the GitHub Actions workflow"
 run = [
   "git ls-files -z '*.md' | xargs -0 rumdl check --deny-config-warnings",
   "arbitre --strict-exit",
+]
+
+[tasks.lint-fix]
+description = "Format all files and apply the safe fixes; fails when something is left to fix by hand"
+run = [
+  "npm run format",
+  "git ls-files -z '*.md' | xargs -0 rumdl check --fix --deny-config-warnings",
+  "arbitre --strict-exit --fix",
 ]

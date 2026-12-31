@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as core from '../src/core.ts';
 
-const repo = (overrides: object) => core.normalizeRepo({ owner: 'Example', name: 'project', ...overrides });
+const repo = (overrides: object): core.Repo => core.normalizeRepo({ owner: 'Example', name: 'project', ...overrides });
 
-test('parses GitHub URLs and rejects other hosts and paths', () => {
+test('parses GitHub URLs and rejects other hosts and paths', (): void => {
   assert.deepEqual(core.parseRepo('https://github.com/ivuorinen/example.git?tab=readme'), {
     owner: 'ivuorinen',
     name: 'example',
@@ -15,8 +15,8 @@ test('parses GitHub URLs and rejects other hosts and paths', () => {
   }
 });
 
-test('normalizes and limits imported data without retaining unknown fields', () => {
-  const clean = repo({
+test('normalizes and limits imported data without retaining unknown fields', (): void => {
+  const clean: core.Repo = repo({
     id: 'foreign',
     priority: 99,
     decision: 'BAD',
@@ -32,11 +32,14 @@ test('normalizes and limits imported data without retaining unknown fields', () 
   assert.equal(clean.openIssues, null);
   assert.equal(clean.internalUsers, 12);
   assert.equal(Object.hasOwn(clean, 'token'), false);
-  assert.throws(() => core.normalizePortfolio([clean, { ...clean, owner: 'example' }]), /Duplicate repository/);
+  assert.throws(
+    (): core.Repo[] => core.normalizePortfolio([clean, { ...clean, owner: 'example' }]),
+    /Duplicate repository/,
+  );
 });
 
-test('translates unchanged legacy examples while preserving edited notes', () => {
-  const example = core.normalizeRepo({
+test('translates unchanged legacy examples while preserving edited notes', (): void => {
+  const example: core.Repo = core.normalizeRepo({
     id: 'demo-2',
     owner: 'acme-labs',
     name: 'legacy-client',
@@ -45,51 +48,59 @@ test('translates unchanged legacy examples while preserving edited notes', () =>
   });
   assert.equal(example.notes, 'Example data: a replacement is in use.');
   assert.equal(example.lifecycleNote, 'A replacement library is available');
-  const edited = core.normalizeRepo({ ...example, notes: 'My own notes' });
+  const edited: core.Repo = core.normalizeRepo({ ...example, notes: 'My own notes' });
   assert.equal(edited.notes, 'My own notes');
 });
 
-test('stale, maintenance and archive views respect lifecycle', () => {
-  const now = Date.parse('2026-12-01T00:00:00Z');
-  const stale = repo({ lastPush: '2025-01-01', priority: 2 });
-  const archived = repo({ name: 'archived', lastPush: '2025-01-01', archived: true });
-  const focus = repo({ name: 'focus', decision: 'FOCUS', priority: 5 });
-  const review = repo({ name: 'review', lifecycle: 'archive-review' });
+test('stale, maintenance and archive views respect lifecycle', (): void => {
+  const now: number = Date.parse('2026-12-01T00:00:00Z');
+  const stale: core.Repo = repo({ lastPush: '2025-01-01', priority: 2 });
+  const archived: core.Repo = repo({ name: 'archived', lastPush: '2025-01-01', archived: true });
+  const focus: core.Repo = repo({ name: 'focus', decision: 'FOCUS', priority: 5 });
+  const review: core.Repo = repo({ name: 'review', lifecycle: 'archive-review' });
   assert.equal(core.isStale(stale, now), true);
   assert.equal(core.needsAttention(archived, now), false);
   assert.deepEqual(
-    core.selectRepos([stale, archived, focus, review], { view: 'maintenance', now }).map(r => r.name),
+    core
+      .selectRepos([stale, archived, focus, review], { view: 'maintenance', now })
+      .map((r: core.Repo): string => r.name),
     ['focus', 'project'],
   );
   assert.deepEqual(
-    core.selectRepos([stale, archived, focus, review], { view: 'archive', now }).map(r => r.name),
+    core.selectRepos([stale, archived, focus, review], { view: 'archive', now }).map((r: core.Repo): string => r.name),
     ['review'],
   );
 });
 
-test('filters and sorts using notes, decisions, security and backlog', () => {
-  const a = repo({ name: 'alpha', notes: 'Review API', openIssues: 4, decision: 'MAINTAIN', dependabotOpen: 2 });
-  const b = repo({ name: 'beta', notes: 'Review API', openPrs: 9, decision: 'KEEP' });
+test('filters and sorts using notes, decisions, security and backlog', (): void => {
+  const a: core.Repo = repo({
+    name: 'alpha',
+    notes: 'Review API',
+    openIssues: 4,
+    decision: 'MAINTAIN',
+    dependabotOpen: 2,
+  });
+  const b: core.Repo = repo({ name: 'beta', notes: 'Review API', openPrs: 9, decision: 'KEEP' });
   assert.deepEqual(
-    core.selectRepos([a, b], { query: 'review', sort: 'backlog' }).map(r => r.name),
+    core.selectRepos([a, b], { query: 'review', sort: 'backlog' }).map((r: core.Repo): string => r.name),
     ['beta', 'alpha'],
   );
   assert.deepEqual(
-    core.selectRepos([a, b], { health: 'security', decision: 'MAINTAIN' }).map(r => r.name),
+    core.selectRepos([a, b], { health: 'security', decision: 'MAINTAIN' }).map((r: core.Repo): string => r.name),
     ['alpha'],
   );
   assert.equal(core.escapeHtml('<a "x">&'), '&lt;a &quot;x&quot;&gt;&amp;');
 });
 
-test('each kind of open work has its own order, with issues and PRs together', () => {
-  const repos = [
+test('each kind of open work has its own order, with issues and PRs together', (): void => {
+  const repos: core.Repo[] = [
     repo({ name: 'unread' }),
     repo({ name: 'busy', openIssues: 1, openPrs: 0, internalIssues: 0, internalPrs: 1, botIssues: 10, botPrs: 40 }),
     repo({ name: 'asked', openIssues: 2, openPrs: 3, internalIssues: 2, internalPrs: 0, botIssues: 2, botPrs: 0 }),
     repo({ name: 'planned', openIssues: 0, openPrs: 0, internalIssues: 3, internalPrs: 4, botIssues: 0, botPrs: 1 }),
     repo({ name: 'also-unread' }),
   ];
-  const sorted = (sort: string) => core.selectRepos(repos, { sort }).map(r => r.name);
+  const sorted = (sort: string): string[] => core.selectRepos(repos, { sort }).map((r: core.Repo): string => r.name);
   assert.deepEqual(sorted('backlog'), ['asked', 'busy', 'also-unread', 'planned', 'unread']);
   assert.deepEqual(sorted('internal'), ['planned', 'asked', 'busy', 'also-unread', 'unread']);
   assert.deepEqual(sorted('automated'), ['busy', 'asked', 'planned', 'also-unread', 'unread']);
@@ -98,16 +109,19 @@ test('each kind of open work has its own order, with issues and PRs together', (
 const item = (
   authorAssociation: string,
   author: core.WorkItem['author'] = { __typename: 'User', login: 'someone' },
-) => ({ authorAssociation, author });
+): core.WorkItem => ({ authorAssociation, author });
 
-test('the newest 100 dated releases are kept, and damaged ones are dropped', () => {
-  const many = Array.from({ length: 130 }, (_, index) => ({
-    tag: 'v' + index,
-    date: new Date(Date.UTC(2020, 0, 1 + index)).toISOString(),
-    prerelease: index === 129,
-    downloads: index,
-  }));
-  const { releases } = repo({ releases: many });
+test('the newest 100 dated releases are kept, and damaged ones are dropped', (): void => {
+  const many: core.Release[] = Array.from(
+    { length: 130 },
+    (_: undefined, index: number): core.Release => ({
+      tag: 'v' + index,
+      date: new Date(Date.UTC(2020, 0, 1 + index)).toISOString(),
+      prerelease: index === 129,
+      downloads: index,
+    }),
+  );
+  const { releases }: core.Repo = repo({ releases: many });
   assert.equal(releases.length, 100);
   assert.deepEqual(
     [releases[0], releases.at(-1)!.tag],
@@ -133,36 +147,47 @@ test('the newest 100 dated releases are kept, and damaged ones are dropped', () 
     assert.deepEqual(repo({ releases: damaged }).releases, []);
 });
 
-test('work belongs to people inside the repository, to people outside it or to bots', () => {
+test('work belongs to people inside the repository, to people outside it or to bots', (): void => {
   for (const association of ['OWNER', 'MEMBER', 'COLLABORATOR'])
     assert.equal(core.groupOf(item(association)), 'internal', association);
   for (const association of ['CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'NONE'])
     assert.equal(core.groupOf(item(association)), 'external', association);
   assert.equal(core.groupOf(item('NONE', null)), 'external'); // A deleted account.
   // A bot stays one, whatever its rights in the repository are.
-  const bot = { __typename: 'Bot', login: 'renovate' };
+  const bot: core.WorkItem['author'] = { __typename: 'Bot', login: 'renovate' };
   for (const association of ['OWNER', 'MEMBER', 'COLLABORATOR', 'CONTRIBUTOR', 'NONE'])
     assert.equal(core.groupOf(item(association, bot)), 'automated', association);
   assert.equal(core.groupOf(item('NONE', { __typename: 'User', login: 'dependabot[bot]' })), 'automated');
 });
 
-test('every item is counted in exactly one group', () => {
-  const bot = { __typename: 'Bot', login: 'renovate' };
-  const items = [item('OWNER'), item('MEMBER'), item('NONE'), item('OWNER', bot), item('NONE', bot), item('NONE', bot)];
+test('every item is counted in exactly one group', (): void => {
+  const bot: core.WorkItem['author'] = { __typename: 'Bot', login: 'renovate' };
+  const items: core.WorkItem[] = [
+    item('OWNER'),
+    item('MEMBER'),
+    item('NONE'),
+    item('OWNER', bot),
+    item('NONE', bot),
+    item('NONE', bot),
+  ];
   assert.deepEqual(core.countWork(items), { internal: 2, external: 1, automated: 3 });
   assert.deepEqual(core.countWork([]), { internal: 0, external: 0, automated: 0 });
 });
 
 // A Wednesday, so the last full week is the one from Monday, December 21.
-const wednesday = Date.parse('2026-12-30T12:00:00Z');
-const openedAt = (createdAt: string, association = 'NONE', author?: core.WorkItem['author']) => ({
+const wednesday: number = Date.parse('2026-12-30T12:00:00Z');
+const openedAt = (
+  createdAt: string,
+  association: string = 'NONE',
+  author?: core.WorkItem['author'],
+): core.DatedItem => ({
   createdAt,
   ...item(association, author),
 });
 
-test('opened work is counted per week from Monday to Sunday and per group, without the week that is not over', () => {
-  const bot = { __typename: 'Bot', login: 'renovate' };
-  const { weeks, cut } = core.openedWeeks(
+test('opened work is counted per week from Monday to Sunday and per group, without the week that is not over', (): void => {
+  const bot: core.WorkItem['author'] = { __typename: 'Bot', login: 'renovate' };
+  const { weeks, cut }: core.OpenedWork = core.openedWeeks(
     [
       openedAt('2026-12-28T00:00:00Z'),
       openedAt('2026-12-27T23:59:59Z', 'OWNER'),
@@ -183,19 +208,27 @@ test('opened work is counted per week from Monday to Sunday and per group, witho
   assert.equal(cut, false);
 });
 
-test('opened work goes back 78 full weeks at most', () => {
-  const items = [openedAt('2026-12-22T00:00:00Z'), openedAt('2025-06-30T00:00:00Z'), openedAt('2025-06-29T23:59:59Z')];
-  const { weeks, cut } = core.openedWeeks(items, false, wednesday);
+test('opened work goes back 78 full weeks at most', (): void => {
+  const items: core.DatedItem[] = [
+    openedAt('2026-12-22T00:00:00Z'),
+    openedAt('2025-06-30T00:00:00Z'),
+    openedAt('2025-06-29T23:59:59Z'),
+  ];
+  const { weeks, cut }: core.OpenedWork = core.openedWeeks(items, false, wednesday);
   assert.equal(weeks.length, 78);
   assert.deepEqual(weeks[0], { start: '2025-06-30', internal: 0, external: 1, automated: 0 });
   assert.equal(cut, false); // There are more, but none of them belongs to these weeks.
 });
 
-test('when not every item of these weeks was read, only the weeks after the oldest one are counted', () => {
-  const items = [openedAt('2026-12-22T00:00:00Z'), openedAt('2026-12-15T00:00:00Z'), openedAt('2026-12-10T00:00:00Z')];
-  const { weeks, cut } = core.openedWeeks(items, false, wednesday);
+test('when not every item of these weeks was read, only the weeks after the oldest one are counted', (): void => {
+  const items: core.DatedItem[] = [
+    openedAt('2026-12-22T00:00:00Z'),
+    openedAt('2026-12-15T00:00:00Z'),
+    openedAt('2026-12-10T00:00:00Z'),
+  ];
+  const { weeks, cut }: core.OpenedWork = core.openedWeeks(items, false, wednesday);
   assert.deepEqual(
-    weeks.map(({ start, external }) => [start, external]),
+    weeks.map(({ start, external }: core.OpenedWeek): (string | number)[] => [start, external]),
     [
       ['2026-12-14', 1],
       ['2026-12-21', 1],
@@ -205,11 +238,11 @@ test('when not every item of these weeks was read, only the weeks after the olde
   assert.deepEqual(core.openedWeeks([openedAt('2026-12-29T00:00:00Z')], false, wednesday), { weeks: [], cut: true });
 });
 
-test('there are no weeks when nothing was opened in them', () => {
+test('there are no weeks when nothing was opened in them', (): void => {
   for (const dates of [[], ['2026-12-29T00:00:00Z'], ['2020-01-01T00:00:00Z']])
     assert.deepEqual(
       core.openedWeeks(
-        dates.map(date => openedAt(date)),
+        dates.map((date: string): core.DatedItem => openedAt(date)),
         true,
         wednesday,
       ),
@@ -217,7 +250,7 @@ test('there are no weeks when nothing was opened in them', () => {
     );
 });
 
-test('release counts use explicit GitHub fields', () => {
+test('release counts use explicit GitHub fields', (): void => {
   assert.equal(
     core.releaseDownloads([
       { releaseAssets: { nodes: [{ downloadCount: 2 }, { downloadCount: 1 }] } },
@@ -229,8 +262,8 @@ test('release counts use explicit GitHub fields', () => {
   assert.equal(core.releaseDownloads([]), 0);
 });
 
-test('normalizes repository type, registry and new signal fields', () => {
-  const clean = repo({
+test('normalizes repository type, registry and new signal fields', (): void => {
+  const clean: core.Repo = repo({
     registry: 'packagist',
     visibility: 'internal',
     fork: true,
@@ -239,7 +272,7 @@ test('normalizes repository type, registry and new signal fields', () => {
     mirror: 'yes',
     defaultBranch: 'main',
     license: 'MIT',
-    topics: ['cli', 42, 'x'.repeat(60), ...Array.from({ length: 30 }, (_, i) => 't' + i)],
+    topics: ['cli', 42, 'x'.repeat(60), ...Array.from({ length: 30 }, (_: undefined, i: number): string => 't' + i)],
     watchers: '4',
     ownerStarred: 'true',
     packageDeprecated: true,
@@ -279,13 +312,13 @@ test('normalizes repository type, registry and new signal fields', () => {
   assert.equal(repo({ ownerStarred: false }).ownerStarred, false);
 });
 
-test('migrates the stored private flag to visibility', () => {
+test('migrates the stored private flag to visibility', (): void => {
   assert.equal(repo({ private: true }).visibility, 'private');
   assert.equal(repo({ private: false }).visibility, '');
   assert.equal(repo({ private: true, visibility: 'public' }).visibility, 'public');
 });
 
-test('a GitHub user is recognized by name or profile address, and a repository is not one', () => {
+test('a GitHub user is recognized by name or profile address, and a repository is not one', (): void => {
   for (const input of [
     'octocat',
     ' @octocat ',
@@ -310,8 +343,8 @@ test('a GitHub user is recognized by name or profile address, and a repository i
     assert.equal(core.parseUser(input), null, input);
 });
 
-test('types name visibility and kind, and a plain repository is a source', () => {
-  const types = (values: object) => core.typesOf(repo(values));
+test('types name visibility and kind, and a plain repository is a source', (): void => {
+  const types = (values: object): core.RepoType[] => core.typesOf(repo(values));
   assert.deepEqual(types({ visibility: 'public' }), ['public', 'source']);
   assert.deepEqual(
     types({ visibility: 'private', fork: true, forkParent: 'up/stream', template: true, mirror: true, archived: true }),
@@ -321,19 +354,21 @@ test('types name visibility and kind, and a plain repository is a source', () =>
   assert.deepEqual(types({}), ['source']);
 });
 
-test('a type filter hides a repository when any of its types is switched off', () => {
-  const repos = [
-    ...(['public', 'private', 'internal'] as const).map(visibility => repo({ name: visibility, visibility })),
+test('a type filter hides a repository when any of its types is switched off', (): void => {
+  const repos: core.Repo[] = [
+    ...(['public', 'private', 'internal'] as const).map(
+      (visibility: 'public' | 'private' | 'internal'): core.Repo => repo({ name: visibility, visibility }),
+    ),
     repo({ name: 'fork', visibility: 'public', fork: true }),
     repo({ name: 'template', visibility: 'private', template: true }),
     repo({ name: 'both', visibility: 'public', fork: true, template: true }),
     repo({ name: 'mirror', visibility: 'public', mirror: true }),
     repo({ name: 'by-hand' }),
   ];
-  const left = (...hidden: core.RepoType[]) =>
-    core.selectRepos(repos, { sort: 'name', hiddenTypes: new Set(hidden) }).map(item => item.name);
-  const all = repos.map(item => item.name).sort();
-  const without = (...names: string[]) => all.filter(name => !names.includes(name));
+  const left = (...hidden: core.RepoType[]): string[] =>
+    core.selectRepos(repos, { sort: 'name', hiddenTypes: new Set(hidden) }).map((item: core.Repo): string => item.name);
+  const all: string[] = repos.map((item: core.Repo): string => item.name).sort();
+  const without = (...names: string[]): string[] => all.filter((name: string): boolean => !names.includes(name));
   assert.deepEqual(left(), all);
   assert.deepEqual(left('public'), without('public', 'fork', 'both', 'mirror'));
   assert.deepEqual(left('private'), without('private', 'template'));
@@ -349,8 +384,8 @@ test('a type filter hides a repository when any of its types is switched off', (
   assert.deepEqual(left('public', 'private', 'internal', 'source', 'fork', 'template', 'mirror'), []);
 });
 
-test('commit dates separate human commits from any change', () => {
-  const commit = (committedDate: string, name: string | null, login?: string) => ({
+test('commit dates separate human commits from any change', (): void => {
+  const commit = (committedDate: string, name: string | null, login?: string): core.Commit => ({
     committedDate,
     author: { name, user: login ? { login } : null },
   });
@@ -378,8 +413,13 @@ test('commit dates separate human commits from any change', () => {
   assert.deepEqual(core.commitDates([]), { lastChange: '', lastCommit: '' });
 });
 
-test('CI status uses the latest completed default-branch run per workflow', () => {
-  const run = (workflow_id: number, conclusion: string, event = 'push', status = 'completed') => ({
+test('CI status uses the latest completed default-branch run per workflow', (): void => {
+  const run = (
+    workflow_id: number,
+    conclusion: string,
+    event: string = 'push',
+    status: string = 'completed',
+  ): core.WorkflowRun => ({
     workflow_id,
     conclusion,
     event,
@@ -394,8 +434,8 @@ test('CI status uses the latest completed default-branch run per workflow', () =
   assert.equal(core.ciSummary([]), 'none');
 });
 
-test('repository links match only the same GitHub repository', () => {
-  const target = { owner: 'Example', name: 'Project' };
+test('repository links match only the same GitHub repository', (): void => {
+  const target: core.Slug = { owner: 'Example', name: 'Project' };
   for (const value of [
     'git+https://github.com/example/project.git',
     'git+ssh://git@github.com/example/project.git',
@@ -425,7 +465,7 @@ test('repository links match only the same GitHub repository', () => {
   }
 });
 
-test('package names follow each registry naming rules', () => {
+test('package names follow each registry naming rules', (): void => {
   assert.equal(core.validPackageName('npm', '@scope/pkg'), true);
   assert.equal(core.validPackageName('npm', 'left-pad'), true);
   assert.equal(core.validPackageName('npm', 'a b'), false);
@@ -445,22 +485,22 @@ test('package names follow each registry naming rules', () => {
   assert.equal(core.packageUrl({ registry: 'npm', packageName: 'a b' }), '');
 });
 
-test('activity uses the last human commit and upkeep uses the last change', () => {
-  const now = Date.parse('2026-12-21T12:00:00Z');
-  const botKept = repo({ lastPush: '2026-12-20', lastChange: '2026-12-19', lastCommit: '2026-03-01' });
+test('activity uses the last human commit and upkeep uses the last change', (): void => {
+  const now: number = Date.parse('2026-12-21T12:00:00Z');
+  const botKept: core.Repo = repo({ lastPush: '2026-12-20', lastChange: '2026-12-19', lastCommit: '2026-03-01' });
   assert.equal(core.activityDate(botKept), '2026-03-01');
   assert.equal(core.upkeepDate(botKept), '2026-12-19');
   assert.equal(core.isStale(botKept, now), true);
   assert.equal(core.upkeepDate(repo({ lastPush: '2026-01-01' })), '2026-01-01');
   assert.equal(core.upkeepDate(repo({ lastPush: '2026-01-01', lastCommit: '2025-01-01' })), '2025-01-01');
-  const fresh = repo({ name: 'fresh', lastPush: '2025-01-01', lastCommit: '2026-12-01' });
+  const fresh: core.Repo = repo({ name: 'fresh', lastPush: '2025-01-01', lastCommit: '2026-12-01' });
   assert.deepEqual(
-    core.selectRepos([botKept, fresh], { sort: 'updated', now }).map(r => r.name),
+    core.selectRepos([botKept, fresh], { sort: 'updated', now }).map((r: core.Repo): string => r.name),
     ['fresh', 'project'],
   );
 });
 
-test('outside stars exclude the owner and stay unknown until the owner star is read', () => {
+test('outside stars exclude the owner and stay unknown until the owner star is read', (): void => {
   assert.equal(core.outsideStars(repo({})), null);
   assert.equal(core.outsideStars(repo({ stars: 0 })), 0);
   assert.equal(core.outsideStars(repo({ stars: 3, ownerStarred: true })), 2);
@@ -469,14 +509,16 @@ test('outside stars exclude the owner and stay unknown until the owner star is r
   assert.equal(core.outsideStars(repo({ stars: 150 })), 150);
 });
 
-test('the star threshold is the 90th percentile of the portfolio, at least 2', () => {
+test('the star threshold is the 90th percentile of the portfolio, at least 2', (): void => {
   const many = (
     count: number,
     stars: number,
     extra: { tag?: string; archived?: boolean; unavailable?: boolean } = {},
-  ) =>
-    Array.from({ length: count }, (_, i) =>
-      repo({ name: 'r' + stars + '-' + i + (extra.tag ?? ''), stars, ownerStarred: false, ...extra }),
+  ): core.Repo[] =>
+    Array.from(
+      { length: count },
+      (_: undefined, i: number): core.Repo =>
+        repo({ name: 'r' + stars + '-' + i + (extra.tag ?? ''), stars, ownerStarred: false, ...extra }),
     );
   assert.deepEqual(core.portfolioContext([]), { starThreshold: 2, settled: true });
   assert.deepEqual(core.portfolioContext([...many(9, 0), ...many(1, 1)]), { starThreshold: 2, settled: true });
@@ -507,8 +549,8 @@ test('the star threshold is the 90th percentile of the portfolio, at least 2', (
   );
 });
 
-test('starred state uses outside stars and raw stars as an upper bound', () => {
-  const context = { starThreshold: 3 };
+test('starred state uses outside stars and raw stars as an upper bound', (): void => {
+  const context: Pick<core.PortfolioContext, 'starThreshold'> = { starThreshold: 3 };
   assert.equal(core.starredState(repo({ stars: 4, ownerStarred: true }), context), true);
   assert.equal(core.starredState(repo({ stars: 3, ownerStarred: true }), context), false);
   assert.equal(core.starredState(repo({ stars: 2 }), context), false);
@@ -517,15 +559,15 @@ test('starred state uses outside stars and raw stars as an upper bound', () => {
   assert.equal(core.starredState(repo({ stars: 2, ownerStarred: false })), true);
 });
 
-test('failing CI and automated PRs need maintenance attention', () => {
-  const now = Date.parse('2026-12-21T12:00:00Z');
+test('failing CI and automated PRs need maintenance attention', (): void => {
+  const now: number = Date.parse('2026-12-21T12:00:00Z');
   assert.equal(core.needsAttention(repo({ lastPush: '2026-12-20', ciStatus: 'failing' }), now), true);
   assert.equal(core.needsAttention(repo({ lastPush: '2026-12-20', botPrs: 5 }), now), true);
   assert.equal(core.needsAttention(repo({ lastPush: '2026-12-20', botPrs: 4, ciStatus: 'passing' }), now), false);
 });
 
-test('an entry is still found after a sync replaced its name with an id', () => {
-  const [manual, known] = [
+test('an entry is still found after a sync replaced its name with an id', (): void => {
+  const [manual, known]: [core.Repo, core.Repo] = [
     core.normalizeRepo({ owner: 'Example', name: 'Tool' }),
     core.normalizeRepo({ owner: 'example', name: 'tool', githubId: 7 }),
   ];
@@ -535,15 +577,15 @@ test('an entry is still found after a sync replaced its name with an id', () => 
   for (const id of ['', 'gh-8', 'example/other']) assert.equal(core.findRepo([known], id), undefined);
 });
 
-test('metrics that arrive late are added only where they still apply', () => {
-  const read = core.normalizeRepo({
+test('metrics that arrive late are added only where they still apply', (): void => {
+  const read: core.Repo = core.normalizeRepo({
     owner: 'example',
     name: 'tool',
     githubId: 7,
     registry: 'npm',
     packageName: 'tool',
   });
-  const patch = {
+  const patch: Partial<core.Repo> = {
     openIssues: 3,
     registry: 'npm',
     packageName: 'tool',
@@ -551,18 +593,18 @@ test('metrics that arrive late are added only where they still apply', () => {
     registryDependents: 2,
     packageDeprecated: true,
     packageDeprecationNote: 'Old',
-  } as const;
-  const other = core.normalizeRepo({ owner: 'example', name: 'other' });
-  const apply = (changes: object) =>
+  };
+  const other: core.Repo = core.normalizeRepo({ owner: 'example', name: 'other' });
+  const apply = (changes: object): core.Repo[] =>
     core.applyMetrics([other, core.normalizeRepo({ ...read, ...changes })], read, patch);
-  const [untouched, updated] = apply({ notes: 'New', dependents: 4 });
+  const [untouched, updated]: core.Repo[] = apply({ notes: 'New', dependents: 4 });
   assert.equal(untouched, other);
   assert.deepEqual(
     [updated!.notes, updated!.dependents, updated!.openIssues, updated!.registryDownloads, updated!.packageDeprecated],
     ['New', 4, 3, 50, true],
   );
   for (const changes of [{ packageName: 'tool-2' }, { registry: 'packagist' }, { registry: 'none', packageName: '' }]) {
-    const repo = apply(changes)[1]!;
+    const repo: core.Repo = apply(changes)[1]!;
     assert.deepEqual({ ...repo, ...changes }, repo);
     assert.deepEqual(
       [
@@ -579,22 +621,25 @@ test('metrics that arrive late are added only where they still apply', () => {
   assert.deepEqual(core.applyMetrics([other], read, patch), [other]);
 });
 
-test('an entry read again keeps its old object unless its content changed', () => {
-  const read = (openIssues: number) => [
+test('an entry read again keeps its old object unless its content changed', (): void => {
+  const read = (openIssues: number): core.Repo[] => [
     repo({ name: 'one', githubId: 1 }),
     repo({ name: 'two', githubId: 2, openIssues }),
   ];
-  const before = read(2);
-  const [same, changed, added] = core.keepUnchanged(before, [...read(3), repo({ name: 'three', githubId: 3 })]);
+  const before: core.Repo[] = read(2);
+  const [same, changed, added]: core.Repo[] = core.keepUnchanged(before, [
+    ...read(3),
+    repo({ name: 'three', githubId: 3 }),
+  ]);
   assert.equal(same, before[0]);
   assert.equal(changed!.openIssues, 3);
   assert.equal(added!.name, 'three');
 });
 
-test('every view has four figures about its own repositories', () => {
-  const now = Date.parse('2026-12-24T00:00:00Z');
-  const fresh = { lastCommit: '2026-12-01T00:00:00Z' };
-  const repos = [
+test('every view has four figures about its own repositories', (): void => {
+  const now: number = Date.parse('2026-12-24T00:00:00Z');
+  const fresh: Partial<core.Repo> = { lastCommit: '2026-12-01T00:00:00Z' };
+  const repos: core.Repo[] = [
     repo({
       name: 'kept',
       ...fresh,
@@ -664,8 +709,8 @@ test('every view has four figures about its own repositories', () => {
       packageDeprecated: true,
     }),
   ];
-  const shown = (view: string, list = repos) =>
-    core.figures(list, view, now).map(figure => [figure.label, figure.value, figure.note]);
+  const shown = (view: string, list: core.Repo[] = repos): string[][] =>
+    core.figures(list, view, now).map((figure: core.Figure): string[] => [figure.label, figure.value, figure.note]);
   assert.deepEqual(shown('overview'), [
     ['Repositories', '5', '1 KEEP · 2 MAINTAIN · 1 FOCUS · 1 ARCHIVE'],
     ['Registry downloads', '100', 'npm and Packagist · last 30 days'],
@@ -697,9 +742,9 @@ test('every view has four figures about its own repositories', () => {
     ['Packages', '1', '0 deprecated or abandoned'],
   ]);
   // What has never been read is unknown, not zero.
-  const unread = [repo({ name: 'new', security: 'attention', decision: 'ARCHIVE' })];
+  const unread: core.Repo[] = [repo({ name: 'new', security: 'attention', decision: 'ARCHIVE' })];
   assert.deepEqual(
-    shown('maintenance', unread).map(([, value, note]) => value + ' | ' + note),
+    shown('maintenance', unread).map(([, value, note]: string[]): string => value + ' | ' + note),
     [
       '1 | 0 FOCUS · CI not checked',
       '1 | Dependabot not checked',
@@ -708,7 +753,7 @@ test('every view has four figures about its own repositories', () => {
     ],
   );
   assert.deepEqual(
-    shown('archive', unread).map(([, value]) => value),
+    shown('archive', unread).map(([, value]: string[]): string | undefined => value),
     ['1', '—', '—', '—'],
   );
   // Like in the rules, downloads count as usage only with a registry.

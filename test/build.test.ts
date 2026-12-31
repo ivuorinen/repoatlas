@@ -3,26 +3,26 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 
-test('generated HTML contains matching CSP hashes and no template markers', async () => {
-  const html = await readFile(new URL('../dist/index.html', import.meta.url), 'utf8');
+test('generated HTML contains matching CSP hashes and no template markers', async (): Promise<void> => {
+  const html: string = await readFile(new URL('../dist/index.html', import.meta.url), 'utf8');
   assert.match(html, /<html lang="en">/);
   assert.doesNotMatch(html, /\{\{(?:CSP|STYLE|SCRIPT)\}\}/);
-  const style = /<style>([\s\S]*?)<\/style>/.exec(html)?.[1];
-  const script = /<script type="module">([\s\S]*?)<\/script>/.exec(html)?.[1];
+  const style: string | undefined = /<style>([\s\S]*?)<\/style>/.exec(html)?.[1];
+  const script: string | undefined = /<script type="module">([\s\S]*?)<\/script>/.exec(html)?.[1];
   assert.ok(style && script);
   for (const source of [style, script]) {
-    const hash = createHash('sha256').update(source).digest('base64');
+    const hash: string = createHash('sha256').update(source).digest('base64');
     assert.ok(html.includes("'sha256-" + hash + "'"));
   }
   assert.doesNotMatch(html, /\son[a-z]+=/i);
 });
 
-test('the security policy allows exactly the address the page came from, the six public hosts and the embedded worker', async () => {
-  const html = await readFile(new URL('../dist/index.html', import.meta.url), 'utf8');
-  const policy = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(html)![1]!;
-  const connect = policy
+test('the security policy allows exactly the address the page came from, the six public hosts and the embedded worker', async (): Promise<void> => {
+  const html: string = await readFile(new URL('../dist/index.html', import.meta.url), 'utf8');
+  const policy: string = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(html)![1]!;
+  const connect: string[] = policy
     .split('; ')
-    .find(directive => directive.startsWith('connect-src '))!
+    .find((directive: string): boolean => directive.startsWith('connect-src '))!
     .split(' ')
     .slice(1);
   assert.deepEqual(connect, [
@@ -35,7 +35,7 @@ test('the security policy allows exactly the address the page came from, the six
     'https://raw.githubusercontent.com',
   ]);
   assert.deepEqual(
-    policy.split('; ').filter(directive => directive.startsWith('worker-src')),
+    policy.split('; ').filter((directive: string): boolean => directive.startsWith('worker-src')),
     ['worker-src blob:'],
   );
   // Without an icon in the page, browsers ask for /favicon.ico, which the policy refuses.

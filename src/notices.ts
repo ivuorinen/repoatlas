@@ -2,8 +2,19 @@
 // this file next to store.ts, because the database keeps what it describes.
 
 // What a job was asked to do, which is also what a retry asks for. `ids` are repositories whose metrics are read.
-export type Task =
-  { job: 'sync'; account: string } | { job: 'refresh'; ids: string[] } | { job: 'import'; user: string };
+export interface SyncTask {
+  job: 'sync';
+  account: string;
+}
+export interface RefreshTask {
+  job: 'refresh';
+  ids: string[];
+}
+export interface ImportTask {
+  job: 'import';
+  user: string;
+}
+export type Task = SyncTask | RefreshTask | ImportTask;
 export interface Notice {
   id: string;
   at: number;
@@ -30,14 +41,14 @@ export interface Place {
   current: (id: string) => string | undefined;
 }
 
-const unique = <Item>(items: Item[]) => [...new Set(items)];
-const idsOf = (task: Task | null | undefined) => (task?.job === 'refresh' ? task.ids : []);
+const unique = <Item>(items: Item[]): Item[] => [...new Set(items)];
+const idsOf = (task: Task | null | undefined): string[] => (task?.job === 'refresh' ? task.ids : []);
 // Names of accounts are not case-sensitive.
-const key = (task: Task) =>
+const key = (task: Task): string =>
   task.job === 'refresh' ? task.job : (task.job + ' ' + (task.job === 'sync' ? task.account : task.user)).toLowerCase();
 
 export function newest(notices: readonly Notice[]): Notice[] {
-  return [...notices].sort((a, b) => b.at - a.at);
+  return [...notices].sort((a: Notice, b: Notice): number => b.at - a.at);
 }
 
 // Adds how a task ended. A sync or an import takes the place of its own earlier failure. Repositories that were just read leave
@@ -49,38 +60,41 @@ export function record(
   { id, now, max, current }: Place,
 ): Notice[] {
   const follow = <Kind extends Task | null | undefined>(task: Kind): Kind =>
-    task?.job === 'refresh' ? { ...task, ids: unique(task.ids.flatMap(old => current(old) ?? [])) } : task;
-  const again = follow(retry);
-  const done = new Set(idsOf(follow(ran)));
+    task?.job === 'refresh'
+      ? { ...task, ids: unique(task.ids.flatMap((old: string): string | never[] => current(old) ?? [])) }
+      : task;
+  const again: Task | null = follow(retry);
+  const done: Set<string> = new Set(idsOf(follow(ran)));
   // Nothing is left to repeat when the user removed the repositories meanwhile, and nothing to tell either.
-  const told = !!message && (again?.job !== 'refresh' || again.ids.length > 0);
-  const before = notices.map(notice => ({ ...notice, retry: follow(notice.retry) }));
-  const old = before.find(
-    notice =>
+  const told: boolean = !!message && (again?.job !== 'refresh' || again.ids.length > 0);
+  const before: Notice[] = notices.map((notice: Notice): Notice => ({ ...notice, retry: follow(notice.retry) }));
+  const old: Notice | undefined = before.find(
+    (notice: Notice): boolean | null | undefined =>
       notice.retry &&
       ran &&
       key(notice.retry) === key(ran) &&
       (ran.job !== 'refresh' || (told && again && notice.message === message)),
   );
-  const next = before.flatMap(notice => {
+  const next: Notice[] = before.flatMap((notice: Notice): Notice[] => {
     if (notice === old) return [];
     if (notice.retry?.job !== 'refresh') return [notice];
-    const ids = notice.retry.ids.filter(item => !done.has(item));
+    const ids: string[] = notice.retry.ids.filter((item: string): boolean => !done.has(item));
     return ids.length ? [{ ...notice, retry: { ...notice.retry, ids } }] : [];
   });
   if (told) {
-    const known = idsOf(old?.retry);
+    const known: string[] = idsOf(old?.retry);
     next.push({
       id: old?.id ?? id,
       // Later than all others, also when the clock was set back or two results arrive together.
-      at: Math.max(now, ...notices.map(notice => notice.at + 1)),
+      at: Math.max(now, ...notices.map((notice: Notice): number => notice.at + 1)),
       message,
       error,
       // A failure that goes on is no news.
-      read: !!old?.read && old.message === message && idsOf(again).every(item => known.includes(item)),
+      read:
+        !!old?.read && old.message === message && idsOf(again).every((item: string): boolean => known.includes(item)),
       retry:
         again?.job === 'refresh'
-          ? { ...again, ids: unique([...known.filter(item => !done.has(item)), ...again.ids]) }
+          ? { ...again, ids: unique([...known.filter((item: string): boolean => !done.has(item)), ...again.ids]) }
           : again,
     });
   }
@@ -89,17 +103,22 @@ export function record(
 
 // Marks one as read, or all of them.
 export function markRead(notices: readonly Notice[], id?: string): Notice[] {
-  return notices.map(notice =>
-    notice.read || (id !== undefined && notice.id !== id) ? notice : { ...notice, read: true },
+  return notices.map(
+    (notice: Notice): Notice =>
+      notice.read || (id !== undefined && notice.id !== id) ? notice : { ...notice, read: true },
   );
 }
 
 // What several retries have to do: each sync and import once, and one refresh for all repositories. The syncs come first,
 // because they can add, rename or lose repositories.
 export function merge(tasks: readonly Task[]): Task[] {
-  const once = new Map(tasks.filter(task => task.job !== 'refresh').map(task => [key(task), task]));
-  const ids = unique(tasks.flatMap(idsOf));
+  const once: Map<string, SyncTask | ImportTask> = new Map(
+    tasks
+      .filter((task: Task): task is SyncTask | ImportTask => task.job !== 'refresh')
+      .map((task: SyncTask | ImportTask): [string, SyncTask | ImportTask] => [key(task), task]),
+  );
+  const ids: string[] = unique(tasks.flatMap(idsOf));
   const all: Task[] = [...once.values(), ...(ids.length ? [{ job: 'refresh' as const, ids }] : [])];
-  const order = ['sync', 'refresh', 'import'];
-  return all.sort((a, b) => order.indexOf(a.job) - order.indexOf(b.job));
+  const order: string[] = ['sync', 'refresh', 'import'];
+  return all.sort((a: Task, b: Task): number => order.indexOf(a.job) - order.indexOf(b.job));
 }

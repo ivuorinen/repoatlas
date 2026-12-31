@@ -3,8 +3,44 @@ import * as core from './core.ts';
 // What every field means and how decisions are recommended, as HTML. No DOM, so tests can read it.
 // The numbers come from core.limits. A rule that changes in core.ts must change here, too.
 
+export type Topic =
+  | 'registry-downloads'
+  | 'package-status'
+  | 'release-downloads'
+  | 'dependents'
+  | 'registry-dependents'
+  | 'internal-users'
+  | 'image-downloads'
+  | 'stars'
+  | 'watchers'
+  | 'forks'
+  | 'external-issues'
+  | 'external-prs'
+  | 'internal-issues'
+  | 'internal-prs'
+  | 'automated-issues'
+  | 'automated-prs'
+  | 'dependabot-alerts'
+  | 'ci'
+  | 'security-status'
+  | 'last-human-commit'
+  | 'last-change'
+  | 'last-push'
+  | 'latest-release'
+  | 'commits-since-release'
+  | 'significant-release'
+  | 'package'
+  | 'topics'
+  | 'license'
+  | 'default-branch'
+  | 'decision'
+  | 'priority'
+  | 'lifecycle'
+  | 'notes'
+  | 'metrics-refreshed'
+  | 'dependabot-refreshed';
 // The explained topics and what the page calls them. The address of one is #help/{key}.
-export const topics = {
+export const topics: Readonly<Record<Topic, string>> = {
   'registry-downloads': 'Registry downloads (30 days)',
   'package-status': 'Package status',
   'release-downloads': 'Release downloads',
@@ -40,8 +76,7 @@ export const topics = {
   notes: 'Lifecycle rationale and notes',
   'metrics-refreshed': 'Metrics refreshed',
   'dependabot-refreshed': 'Dependabot refreshed',
-} as const;
-export type Topic = keyof typeof topics;
+};
 type Part =
   | 'recommendations'
   | 'changes'
@@ -55,13 +90,9 @@ type Part =
   | 'views'
   | 'updates';
 
-export const helpLink = (topic: Topic | Part, text: string) => '<a href="#help/' + topic + '">' + text + '</a>';
+export const helpLink = (topic: Topic | Part, text: string): string => '<a href="#help/' + topic + '">' + text + '</a>';
 
-// The same shape with any numbers, so that a test can use its own.
-type Numbers<T> = { readonly [Key in keyof T]: T[Key] extends number ? number : Numbers<T[Key]> };
-type Limits = Numbers<typeof core.limits>;
-
-const texts = (n: Limits): Record<Topic, string> => ({
+const texts = (n: core.Limits): Record<Topic, string> => ({
   'registry-downloads':
     'Downloads of the npm or Packagist package over the last 30 days. Automatic builds count, too. The repository’s page shows them week by week, with its releases.',
   'package-status':
@@ -142,7 +173,8 @@ const texts = (n: Limits): Record<Topic, string> => ({
   'dependabot-refreshed': 'When the alerts were last read.',
 });
 
-const groups: [id: Part, title: string, topics: Topic[]][] = [
+type Group = [id: Part, title: string, topics: Topic[]];
+const groups: Group[] = [
   [
     'usage',
     'Usage',
@@ -187,8 +219,9 @@ const groups: [id: Part, title: string, topics: Topic[]][] = [
   ['entries', 'Your entries', ['decision', 'priority', 'lifecycle', 'notes']],
 ];
 
+export type ExplainedView = 'maintenance' | 'archive' | 'archived' | 'unavailable';
 // Which repositories a view has: for this page, and for the introduction at the top of the view. Plain text.
-export const viewTexts = (n: Limits = core.limits) => ({
+export const viewTexts = (n: core.Limits = core.limits): Record<ExplainedView, string> => ({
   maintenance:
     'Repositories with the security status Action required or Blocked, open Dependabot alerts, failing CI, the lifecycle Maintenance or Legacy, the decision FOCUS, no human commit for more than ' +
     core.formatNumber(n.staleDays) +
@@ -201,26 +234,29 @@ export const viewTexts = (n: Limits = core.limits) => ({
     'GitHub no longer finds these repositories: they were deleted, or the token cannot see them any more. Their notes and decisions are kept, and they return when a sync finds them again.',
 });
 
-const list = (items: string[], tag = 'ul') =>
-  '<' + tag + '>' + items.map(item => '<li>' + item + '</li>').join('') + '</' + tag + '>';
-const terms = (items: [term: string, text: string][]) =>
-  '<dl>' + items.map(([term, text]) => '<div><dt>' + term + '</dt><dd>' + text + '</dd></div>').join('') + '</dl>';
-const card = (id: Part, title: string, body: string) =>
+const list = (items: string[], tag: string = 'ul'): string =>
+  '<' + tag + '>' + items.map((item: string): string => '<li>' + item + '</li>').join('') + '</' + tag + '>';
+type Term = [term: string, text: string];
+const terms = (items: Term[]): string =>
+  '<dl>' +
+  items.map(([term, text]: Term): string => '<div><dt>' + term + '</dt><dd>' + text + '</dd></div>').join('') +
+  '</dl>';
+const card = (id: Part, title: string, body: string): string =>
   '<article class="repo-card"><h2 id="help/' + id + '" tabindex="-1">' + title + '</h2>' + body + '</article>';
 
 // One text per card of the page.
-export function helpCards(n: Limits = core.limits): string[] {
-  const number = core.formatNumber;
-  const about = texts(n);
-  const views = viewTexts(n);
-  const before = n.usageBeforeDrop;
-  const grown = n.usageGrown;
+export function helpCards(n: core.Limits = core.limits): string[] {
+  const number: (value: number | null) => string = core.formatNumber;
+  const about: Record<Topic, string> = texts(n);
+  const views: Record<ExplainedView, string> = viewTexts(n);
+  const before: Readonly<Record<core.UsageField, number>> = n.usageBeforeDrop;
+  const grown: Readonly<Record<core.UsageField, number>> = n.usageGrown;
   return [
     '<nav class="repo-card" aria-label="On this page">' +
       list([
         helpLink('recommendations', 'How decisions are recommended'),
         helpLink('changes', 'When a decision changes'),
-        ...groups.map(([id, title]) => helpLink(id, title)),
+        ...groups.map(([id, title]: Group): string => helpLink(id, title)),
         helpLink('types', 'Types'),
         helpLink('status', 'Status'),
         helpLink('views', 'Views and filters'),
@@ -323,14 +359,14 @@ export function helpCards(n: Limits = core.limits): string[] {
         '<p>A recommendation made before the external and automated issues and PRs were counted is made again once they are. Values that were unknown when a decision was made become its starting point when they first arrive; they are not a change.</p>' +
         '<p>To follow the recommendations again after choosing yourself, select <b>Use automatic recommendation</b>.</p>',
     ),
-    ...groups.map(([id, title, members]) =>
+    ...groups.map(([id, title, members]: Group): string =>
       card(
         id,
         title,
         '<dl>' +
           members
             .map(
-              topic =>
+              (topic: Topic): string =>
                 '<div id="help/' +
                 topic +
                 '" tabindex="-1"><dt>' +

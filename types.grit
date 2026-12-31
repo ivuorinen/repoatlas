@@ -1,0 +1,33 @@
+engine biome(1.0)
+language js(typescript)
+
+// Everything has a written type. Biome's own rule useExplicitType leaves out most variables, parameters and callbacks.
+// A variable that holds a function needs none, because the function has all of its types. The language allows none in
+// for…of and for…in.
+or {
+  JsVariableDeclarator(id=$place, variable_annotation=., initializer=$value) as $variable where {
+    not $variable <: within JsForVariableDeclaration(),
+    not $value <: or {
+      JsInitializerClause(expression=JsArrowFunctionExpression()),
+      JsInitializerClause(expression=JsFunctionExpression())
+    },
+    register_diagnostic(span=$place, message="Write the type of this variable.", severity="error")
+  },
+  or {
+    JsFormalParameter(binding=$place, type_annotation=.),
+    JsRestParameter(binding=$place, type_annotation=.)
+  } where { register_diagnostic(span=$place, message="Write the type of this parameter.", severity="error") },
+  or {
+    JsArrowFunctionExpression(parameters=$place, return_type_annotation=.),
+    JsFunctionExpression(parameters=$place, return_type_annotation=.),
+    JsFunctionDeclaration(id=$place, return_type_annotation=.),
+    JsFunctionExportDefaultDeclaration(parameters=$place, return_type_annotation=.),
+    JsMethodClassMember(name=$place, return_type_annotation=.),
+    JsMethodObjectMember(name=$place, return_type_annotation=.),
+    JsGetterClassMember(name=$place, return_type=.),
+    JsGetterObjectMember(name=$place, return_type=.)
+  } where { register_diagnostic(span=$place, message="Write the type of the result.", severity="error") },
+  JsPropertyClassMember(name=$place, property_annotation=.) where {
+    register_diagnostic(span=$place, message="Write the type of this field.", severity="error")
+  }
+}

@@ -1,74 +1,95 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRegistries } from '../src/registries.ts';
+import { createRegistries, type History, type Version, type Week } from '../src/registries.ts';
 
-const day = 86400000;
-const response = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
-const date = (time: number) => new Date(time).toISOString().slice(0, 10);
+const day: number = 86400000;
+const response = (data: unknown, status: number = 200): Response => new Response(JSON.stringify(data), { status });
+const date = (time: number): string => new Date(time).toISOString().slice(0, 10);
 
+interface Call {
+  url: string;
+  options: RequestInit;
+}
+interface Run {
+  result: History | null | string;
+  calls: Call[];
+  missing: Map<string, number>;
+}
+type Routes = Record<string, unknown>;
+interface Days {
+  downloads: { day: string; downloads: number }[];
+}
 // Answers the addresses in `routes`, and 404 for any other.
-async function history(registry: 'npm' | 'packagist', name: string, now: string, routes: Record<string, unknown>) {
-  const calls: { url: string; options: RequestInit }[] = [];
-  const missing = new Map<string, number>();
-  const fetcher = async (input: unknown, options?: RequestInit) => {
-    const url = String(input);
+async function history(registry: 'npm' | 'packagist', name: string, now: string, routes: Routes): Promise<Run> {
+  const calls: Call[] = [];
+  const missing: Map<string, number> = new Map();
+  const fetcher = async (input: string | URL | Request, options?: RequestInit): Promise<Response> => {
+    const url: string = String(input);
     calls.push({ url, options: options! });
-    const found = Object.entries(routes).find(([address]) => url.startsWith(address))?.[1];
+    const found: unknown = Object.entries(routes).find(([address]: [string, unknown]): boolean =>
+      url.startsWith(address),
+    )?.[1];
     return found instanceof Response
       ? found
       : found === undefined
         ? response({ error: 'not found' }, 404)
         : response(typeof found === 'function' ? found(url) : found);
   };
-  const result = createRegistries(fetcher as typeof fetch, missing).history(registry, name, Date.parse(now));
-  return { result: await result.catch((error: Error) => error.message), calls, missing };
+  const result: Promise<History | null> = createRegistries(fetcher, missing).history(registry, name, Date.parse(now));
+  return { result: await result.catch((error: Error): string => error.message), calls, missing };
 }
 // One download on the first day of the range, two on the second and so on, for the days asked for.
 const perDay =
-  (count = (_index: number) => 1) =>
-  (url: string) => {
-    const [from, to] = /range\/([\d-]+):([\d-]+)\//
+  (count: (_index: number) => number = (_index: number): number => 1): ((url: string) => Days) =>
+  (url: string): Days => {
+    const [from, to]: [number, number] = /range\/([\d-]+):([\d-]+)\//
       .exec(url)!
       .slice(1)
-      .map(value => Date.parse(value)) as [number, number];
+      .map((value: string): number => Date.parse(value)) as [number, number];
     return {
-      downloads: Array.from({ length: (to - from) / day + 1 }, (_, index) => ({
-        day: date(from + index * day),
-        downloads: count(index),
-      })),
+      downloads: Array.from(
+        { length: (to - from) / day + 1 },
+        (_: undefined, index: number): Days['downloads'][number] => ({
+          day: date(from + index * day),
+          downloads: count(index),
+        }),
+      ),
     };
   };
-const npm = (versions: Record<string, string>, downloads: unknown = perDay()) => ({
+const npm = (versions: Record<string, string>, downloads: unknown = perDay()): Routes => ({
   'https://api.npmjs.org/downloads/range/': downloads,
   'https://registry.npmjs.org/': {
     time: { created: '2014-01-01T00:00:00Z', ...versions },
     versions: Object.fromEntries(
       Object.keys(versions)
-        .filter(name => name !== 'gone')
-        .map(name => [name, {}]),
+        .filter((name: string): boolean => name !== 'gone')
+        .map((name: string): [string, object] => [name, {}]),
     ),
   },
 });
-const old = { '1.0.0': '2015-01-01T00:00:00Z' };
+const old: Record<string, string> = { '1.0.0': '2015-01-01T00:00:00Z' };
 
-test('npm days become full weeks from Monday to Sunday, without the last two days', async () => {
+test('npm days become full weeks from Monday to Sunday, without the last two days', async (): Promise<void> => {
   // Wednesday: the week that ended on Sunday is complete.
-  const { result, calls } = await history(
+  const { result, calls }: Run = await history(
     'npm',
     '@example/pkg',
     '2026-12-23T10:00:00Z',
     npm(
       old,
-      perDay(index => index),
+      perDay((index: number): number => index),
     ),
   );
   assert.ok(result && typeof result === 'object');
-  assert.deepEqual(calls.map(call => call.url).sort(), [
+  assert.deepEqual(calls.map((call: Call): string => call.url).sort(), [
     'https://api.npmjs.org/downloads/range/2025-06-23:2026-12-20/%40example%2Fpkg',
     'https://registry.npmjs.org/%40example%2Fpkg',
   ]);
   assert.ok(
-    calls.every(({ options }) => options.credentials === 'omit' && options.redirect === 'error' && !options.headers),
+    calls.every(
+      ({ options }: Call): boolean =>
+        options.credentials === 'omit' && options.redirect === 'error' && !options.headers,
+    ),
   );
   assert.equal(result.weeks.length, 78);
   assert.deepEqual(
@@ -81,26 +102,28 @@ test('npm days become full weeks from Monday to Sunday, without the last two day
     ['2026-12-22T00:01:00Z', '2026-12-14'],
     ['2026-12-27T12:00:00Z', '2026-12-14'],
   ] as const) {
-    const { result } = await history('npm', 'pkg', now, npm(old));
+    const { result }: Run = await history('npm', 'pkg', now, npm(old));
     assert.ok(result && typeof result === 'object');
     assert.deepEqual([result.weeks.length, result.weeks.at(-1)], [78, { start: last, downloads: 7 }], now);
   }
 });
 
 // Its averages per week are rounded to whole downloads per day, which is far off for small packages.
-test('Packagist is asked for every day, and only answers the origin it is told', async () => {
-  const labels = Array.from({ length: 549 }, (_, index) => date(Date.parse('2025-06-23') + index * day));
-  const before = globalThis.origin;
+test('Packagist is asked for every day, and only answers the origin it is told', async (): Promise<void> => {
+  const labels: string[] = Array.from({ length: 549 }, (_: undefined, index: number): string =>
+    date(Date.parse('2025-06-23') + index * day),
+  );
+  const before: string = globalThis.origin;
   try {
     for (const [origin, address] of [
       ['null', 'null'],
       ['http://localhost:8000', 'http%3A%2F%2Flocalhost%3A8000'],
     ] as const) {
       globalThis.origin = origin;
-      const { result, calls } = await history('packagist', 'example/pkg', '2026-12-23T10:00:00Z', {
+      const { result, calls }: Run = await history('packagist', 'example/pkg', '2026-12-23T10:00:00Z', {
         'https://packagist.org/packages/example/pkg/stats/': {
           labels,
-          values: { 'example/pkg': labels.map((_, index) => index) },
+          values: { 'example/pkg': labels.map((_: string, index: number): number => index) },
           average: 'daily',
         },
         'https://packagist.org/packages/example/pkg.json': {
@@ -120,7 +143,7 @@ test('Packagist is asked for every day, and only answers the origin it is told',
       assert.ok(result && typeof result === 'object');
       assert.ok(
         calls.some(
-          call =>
+          (call: Call): boolean =>
             call.url ===
             'https://packagist.org/packages/example/pkg/stats/all.json?average=daily&from=2025-06-23&for=' + address,
         ),
@@ -136,8 +159,8 @@ test('Packagist is asked for every day, and only answers the origin it is told',
   }
 });
 
-test('versions leave out pre-releases, unpublished ones and those outside the weeks', async () => {
-  const { result } = await history(
+test('versions leave out pre-releases, unpublished ones and those outside the weeks', async (): Promise<void> => {
+  const { result }: Run = await history(
     'npm',
     'pkg',
     '2026-12-23T10:00:00Z',
@@ -153,20 +176,20 @@ test('versions leave out pre-releases, unpublished ones and those outside the we
   );
   assert.ok(result && typeof result === 'object');
   assert.deepEqual(
-    result.versions.map(version => version.name),
+    result.versions.map((version: Version): string => version.name),
     ['1.9.0', '2.0.0', '2.1.0+build-5'],
   );
 });
 
-test('a young package starts with the week of its first version, also when that was a pre-release', async () => {
-  const { result } = await history(
+test('a young package starts with the week of its first version, also when that was a pre-release', async (): Promise<void> => {
+  const { result }: Run = await history(
     'npm',
     'pkg',
     '2026-12-23T10:00:00Z',
     npm({ '0.1.0-alpha.1': '2026-12-03T00:00:00Z', '0.1.0': '2026-12-10T00:00:00Z' }),
   );
   assert.deepEqual(result, {
-    weeks: ['2026-11-30', '2026-12-07', '2026-12-14'].map(start => ({ start, downloads: 7 })),
+    weeks: ['2026-11-30', '2026-12-07', '2026-12-14'].map((start: string): Week => ({ start, downloads: 7 })),
     versions: [{ name: '0.1.0', date: '2026-12-10T00:00:00.000Z' }],
   });
   assert.deepEqual(
@@ -175,19 +198,22 @@ test('a young package starts with the week of its first version, also when that 
   );
 });
 
-test('no downloads, an unknown package and a failed request are different answers, and no 404 is remembered', async () => {
-  const none = await history(
+test('no downloads, an unknown package and a failed request are different answers, and no 404 is remembered', async (): Promise<void> => {
+  const none: Run = await history(
     'npm',
     'pkg',
     '2026-12-23T10:00:00Z',
     npm(
       old,
-      perDay(() => 0),
+      perDay((): number => 0),
     ),
   );
   assert.ok(none.result && typeof none.result === 'object');
-  assert.deepEqual([none.result.weeks.length, none.result.weeks.every(week => week.downloads === 0)], [78, true]);
-  const uncounted = await history('npm', 'pkg', '2026-12-23T10:00:00Z', {
+  assert.deepEqual(
+    [none.result.weeks.length, none.result.weeks.every((week: Week): boolean => week.downloads === 0)],
+    [78, true],
+  );
+  const uncounted: Run = await history('npm', 'pkg', '2026-12-23T10:00:00Z', {
     'https://registry.npmjs.org/': { time: old, versions: { '1.0.0': {} } },
   });
   assert.deepEqual([uncounted.result, uncounted.missing.size], [{ weeks: [], versions: [] }, 0]);
@@ -195,7 +221,7 @@ test('no downloads, an unknown package and a failed request are different answer
     ['npm', 'pkg'],
     ['packagist', 'example/pkg'],
   ] as const) {
-    const unknown = await history(registry, name, '2026-12-23T10:00:00Z', {});
+    const unknown: Run = await history(registry, name, '2026-12-23T10:00:00Z', {});
     assert.deepEqual([unknown.result, unknown.missing.size], [null, 0]);
   }
   assert.equal(
@@ -208,6 +234,6 @@ test('no downloads, an unknown package and a failed request are different answer
     ).result,
     'HTTP 500',
   );
-  const invalid = await history('npm', '../escape', '2026-12-23T10:00:00Z', {});
+  const invalid: Run = await history('npm', '../escape', '2026-12-23T10:00:00Z', {});
   assert.deepEqual([invalid.result, invalid.calls.length], ['Invalid package name.', 0]);
 });

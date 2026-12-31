@@ -1,37 +1,37 @@
-import { draw, openedChart, releasesChart, table, weeksChart, type Chart, type Drawing } from './chart.ts';
+import { draw, openedChart, releasesChart, table, weeksChart, type Chart, type Drawing, type Point } from './chart.ts';
 import * as core from './core.ts';
-import type { Progress } from './github.ts';
+import type { OpenedKind, Progress } from './github.ts';
 import { helpCards, helpLink, topics, type Topic } from './help.ts';
-import type { Notice } from './notices.ts';
+import type { Notice, Task } from './notices.ts';
 import type { History } from './registries.ts';
 
 // The parts of the page that show data, as custom elements. They know neither the store nor the worker: app.ts gives them
 // data and handles the clicks. They have no shadow DOM, because the page's one stylesheet should apply to them, too.
 
-const esc = core.escapeHtml;
-const icon = (name: string) => '<svg class="icon" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
+const esc: typeof core.escapeHtml = core.escapeHtml;
+const icon = (name: string): string => '<svg class="icon" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
 
-const parse = (html: string) => {
-  const template = document.createElement('template');
+const parse = (html: string): Element => {
+  const template: HTMLTemplateElement = document.createElement('template');
   template.innerHTML = html;
   return template.content.firstElementChild!;
 };
 
 // The texts from which an element's children were made.
-const made = new WeakMap<Element, string[]>();
+const made: WeakMap<Element, string[]> = new WeakMap();
 
 // Gives `parent` one child per text and replaces only the children whose text is new, so that a live update leaves focus,
 // selected text and open lists in all others alone. A replaced part gives focus to the same control in its successor.
-function patch(parent: Element, texts: string[]) {
-  const controls = 'a, button, input, select, [tabindex]';
-  const before = made.get(parent) ?? [];
+function patch(parent: Element, texts: string[]): void {
+  const controls: string = 'a, button, input, select, [tabindex]';
+  const before: string[] = made.get(parent) ?? [];
   made.set(parent, texts);
-  texts.forEach((html, index) => {
-    const old = parent.children[index];
+  texts.forEach((html: string, index: number): void => {
+    const old: Element | undefined = parent.children[index];
     if (!old) parent.append(parse(html));
     else if (before[index] !== html) {
-      const focused = [...old.querySelectorAll(controls)].indexOf(document.activeElement!);
-      const element = parse(html);
+      const focused: number = [...old.querySelectorAll(controls)].indexOf(document.activeElement!);
+      const element: Element = parse(html);
       old.replaceWith(element);
       if (focused >= 0) element.querySelectorAll<HTMLElement>(controls)[focused]?.focus({ preventScroll: true });
     }
@@ -43,12 +43,12 @@ function patch(parent: Element, texts: string[]) {
 // Opens or closes an element between nothing and its own size. `away` says where it comes from or goes to, when it also moves.
 // The height is measured here, because only Chromium can animate to `auto` in CSS. An element that is still moving turns round.
 function fold(element: HTMLElement, open: boolean, away: Keyframe = {}): Animation {
-  const [moving] = element.getAnimations();
+  const [moving]: Animation[] = element.getAnimations();
   if (moving) {
     moving.reverse();
     return moving;
   }
-  const shut = {
+  const shut: Keyframe = {
     opacity: 0,
     height: 0,
     paddingBlock: 0,
@@ -57,7 +57,7 @@ function fold(element: HTMLElement, open: boolean, away: Keyframe = {}): Animati
     overflow: 'clip',
     ...away,
   };
-  const full = { height: element.offsetHeight + 'px', overflow: 'clip' };
+  const full: Keyframe = { height: element.offsetHeight + 'px', overflow: 'clip' };
   return element.animate(open ? [shut, full] : [full, shut], {
     duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 300,
     easing: 'ease',
@@ -66,16 +66,17 @@ function fold(element: HTMLElement, open: boolean, away: Keyframe = {}): Animati
 
 // Shows or hides an element that moves what is below it. `hidden` has the new state at once, so calling this again changes
 // nothing. On its way out, the element is also `inert`: still drawn, but it cannot be clicked, focused or read out.
-export function reveal(element: HTMLElement, shown: boolean) {
+export function reveal(element: HTMLElement, shown: boolean): void {
   if (element.hidden !== shown) return;
   element.hidden = !shown;
   element.inert = !shown;
-  fold(element, shown).onfinish = () => {
+  fold(element, shown).onfinish = (): void => {
     element.inert = false;
   };
 }
 
-const typeNames: Record<core.RepoType, [one: string, icon: string, many: string]> = {
+type TypeName = [one: string, icon: string, many: string];
+const typeNames: Record<core.RepoType, TypeName> = {
   public: ['Public', 'globe', 'Public'],
   private: ['Private', 'lock', 'Private'],
   internal: ['Internal', 'building', 'Internal'],
@@ -87,20 +88,21 @@ const typeNames: Record<core.RepoType, [one: string, icon: string, many: string]
 };
 
 // A plain repository gets no badge for being one.
-function badges(repo: core.Repo, full = false) {
+function badges(repo: core.Repo, full: boolean = false): string {
   return core
     .typesOf(repo)
-    .filter(type => type !== 'source')
-    .map(type => {
-      const text = full && type === 'fork' && repo.forkParent ? 'Fork of ' + repo.forkParent : typeNames[type][0];
+    .filter((type: core.RepoType): type is Exclude<core.RepoType, 'source'> => type !== 'source')
+    .map((type: Exclude<core.RepoType, 'source'>): string => {
+      const text: string =
+        full && type === 'fork' && repo.forkParent ? 'Fork of ' + repo.forkParent : typeNames[type][0];
       return '<span class="badge badge-' + type + '">' + icon(typeNames[type][1]) + esc(text) + '</span>';
     })
     .join('');
 }
 
-function pill(repo: core.Repo) {
-  let label = 'Not assessed';
-  let style = 'neutral';
+function pill(repo: core.Repo): string {
+  let label: string = 'Not assessed';
+  let style: string = 'neutral';
   if (core.isArchived(repo)) label = 'Archived';
   else if (repo.security === 'blocked') {
     label = 'Risk';
@@ -122,12 +124,15 @@ function pill(repo: core.Repo) {
 }
 
 // The decision select, shared by the list row and the repository page; changes are handled by `[data-decision]` listeners.
-function decisionSelect(repo: core.Repo) {
+function decisionSelect(repo: core.Repo): string {
   // A repository that a running sync has just added has no decision yet; the sync decides at its end.
-  const options =
+  const options: string =
     (repo.decision ? '' : '<option value="" selected disabled>Not decided yet</option>') +
     core.decisions
-      .map(value => '<option' + (value === repo.decision ? ' selected' : '') + '>' + value + '</option>')
+      .map(
+        (value: core.Decision): string =>
+          '<option' + (value === repo.decision ? ' selected' : '') + '>' + value + '</option>',
+      )
       .join('') +
     '<option value="auto">Use automatic recommendation</option>';
   return (
@@ -147,19 +152,20 @@ function decisionSelect(repo: core.Repo) {
 
 // One text per table cell.
 function cells(repo: core.Repo): string[] {
-  const slug = core.repoKey(repo);
-  const initials = repo.name.slice(0, 2).toUpperCase();
-  const registry = { none: '—', npm: 'NPM', packagist: 'Packagist' }[repo.registry];
-  const decisionSource = !repo.decision ? '—' : repo.decisionSource === 'automatic' ? 'Recommended' : 'Manual';
-  const release = repo.significantRelease || repo.lastRelease || '—';
-  const latest =
+  const slug: string = core.repoKey(repo);
+  const initials: string = repo.name.slice(0, 2).toUpperCase();
+  const registry: string = { none: '—', npm: 'NPM', packagist: 'Packagist' }[repo.registry];
+  const decisionSource: string = !repo.decision ? '—' : repo.decisionSource === 'automatic' ? 'Recommended' : 'Manual';
+  const release: string = repo.significantRelease || repo.lastRelease || '—';
+  const latest: string =
     repo.significantRelease && repo.lastRelease && repo.significantRelease !== repo.lastRelease
       ? ' · latest ' + repo.lastRelease
       : '';
-  const security = repo.dependabotOpen == null ? '' : ' · ' + core.formatNumber(repo.dependabotOpen) + ' alerts';
-  const url = 'https://github.com/' + encodeURIComponent(repo.owner) + '/' + encodeURIComponent(repo.name);
+  const security: string =
+    repo.dependabotOpen == null ? '' : ' · ' + core.formatNumber(repo.dependabotOpen) + ' alerts';
+  const url: string = 'https://github.com/' + encodeURIComponent(repo.owner) + '/' + encodeURIComponent(repo.name);
   // A number stays on one line with its word.
-  const work = (issues: number | null, prs: number | null) =>
+  const work = (issues: number | null, prs: number | null): string =>
     core.formatNumber(issues) + '&nbsp;issues · ' + core.formatNumber(prs) + '&nbsp;PRs';
   return [
     '<td><div class="repo-name"><span class="repo-avatar">' +
@@ -223,8 +229,8 @@ function cells(repo: core.Repo): string[] {
   ];
 }
 
-function when(value: string) {
-  const date = Date.parse(value);
+function when(value: string): string {
+  const date: number = Date.parse(value);
   if (!Number.isFinite(date)) return '—';
   return (
     '<time datetime="' +
@@ -237,51 +243,59 @@ function when(value: string) {
   );
 }
 
-type Link = { href: string; text: string };
+interface Link {
+  href: string;
+  text: string;
+}
 
 // Names with their values. Each name leads to its explanation, so one without an explanation does not compile.
-const facts = (items: [topic: Topic, html: string][]) =>
+type Fact = [topic: Topic, html: string];
+const facts = (items: Fact[]): string =>
   items
-    .map(([topic, html]) => '<div><dt>' + helpLink(topic, topics[topic]) + '</dt><dd>' + html + '</dd></div>')
+    .map(
+      ([topic, html]: Fact): string =>
+        '<div><dt>' + helpLink(topic, topics[topic]) + '</dt><dd>' + html + '</dd></div>',
+    )
     .join('');
 
 // One text for the bar at the top and one per card. `back` leads to the list the page was opened from.
 function pageParts(repo: core.Repo, back: Link): string[] {
-  const number = (value: number | null) => esc(core.formatNumber(value));
-  const githubUrl = 'https://github.com/' + encodeURIComponent(repo.owner) + '/' + encodeURIComponent(repo.name);
-  const packageUrl = core.packageUrl(repo);
-  const registry = { none: '', npm: 'npm', packagist: 'Packagist' }[repo.registry];
-  const labels =
+  const number = (value: number | null): string => esc(core.formatNumber(value));
+  const githubUrl: string =
+    'https://github.com/' + encodeURIComponent(repo.owner) + '/' + encodeURIComponent(repo.name);
+  const packageUrl: string = core.packageUrl(repo);
+  const registry: string = { none: '', npm: 'npm', packagist: 'Packagist' }[repo.registry];
+  const labels: string =
     badges(repo, true) +
     (repo.unavailable ? '<span class="badge badge-unavailable">' + icon('info') + 'Unavailable</span>' : '');
-  const topicList = repo.topics.length
-    ? repo.topics.map(topic => '<span class="topic">' + esc(topic) + '</span>').join('')
+  const topicList: string = repo.topics.length
+    ? repo.topics.map((topic: string): string => '<span class="topic">' + esc(topic) + '</span>').join('')
     : '—';
-  const outside = core.outsideStars(repo);
-  const stars =
+  const outside: number | null = core.outsideStars(repo);
+  const stars: string =
     outside != null
       ? number(outside) + ' from others · ' + number(repo.stars) + ' total'
       : repo.stars != null
         ? number(repo.stars) + ' total'
         : '—';
-  const ci =
+  const ci: string =
     { passing: 'Passing', failing: 'Failing', none: 'No runs', unknown: 'Not checked' }[repo.ciStatus] +
     (repo.ciRefreshed ? ' · checked ' + when(repo.ciRefreshed) : '');
-  const alerts =
+  const alerts: string =
     repo.dependabotOpen == null
       ? '—'
       : number(repo.dependabotOpen) + ' open · ' + number(repo.severeAlerts) + ' high or critical';
-  const packageState =
+  const packageState: string =
     repo.packageDeprecated == null
       ? '—'
       : repo.packageDeprecated
         ? (repo.registry === 'packagist' ? 'Abandoned' : 'Deprecated') +
           (repo.packageDeprecationNote ? ': ' + esc(repo.packageDeprecationNote) : '')
         : 'Active';
-  const release = repo.lastRelease
+  const release: string = repo.lastRelease
     ? esc(repo.lastRelease) + (repo.lastReleaseDate ? ' · ' + when(repo.lastReleaseDate) : '')
     : '—';
-  const metrics = facts([
+  const metrics: string = facts([
     ['registry-downloads', repo.registry === 'none' ? '—' : number(repo.registryDownloads) + ' · ' + registry],
     ['package-status', packageState],
     ['dependents', number(repo.dependents)],
@@ -308,16 +322,16 @@ function pageParts(repo: core.Repo, back: Link): string[] {
     ['metrics-refreshed', when(repo.refreshed)],
     ['dependabot-refreshed', when(repo.securityRefreshed)],
   ]);
-  const [source, reason] = !repo.decision
+  const [source, reason]: [string, string] = !repo.decision
     ? ['Not decided yet', 'The next finished sync recommends a decision.']
     : [
         repo.decisionSource === 'automatic' ? 'Recommended automatically' : 'Selected manually',
         repo.decisionReason || 'Existing decision retained.',
       ];
-  const history = [...(repo.decisionHistory ?? [])]
+  const history: string = [...(repo.decisionHistory ?? [])]
     .reverse()
     .map(
-      entry =>
+      (entry: core.DecisionEntry): string =>
         '<li>' +
         when(entry.at) +
         ' <b>' +
@@ -329,7 +343,7 @@ function pageParts(repo: core.Repo, back: Link): string[] {
         '</li>',
     )
     .join('');
-  const link = (href: string, text: string) =>
+  const link = (href: string, text: string): string =>
     '<a class="button button-small" href="' +
     esc(href) +
     '" target="_blank" rel="noopener noreferrer">' +
@@ -398,30 +412,35 @@ function pageParts(repo: core.Repo, back: Link): string[] {
   ];
 }
 
+interface Row {
+  repo: core.Repo;
+  row: Element;
+}
+
 // Contains a normal table, because Safari has no custom elements based on <tr>.
 export class RepoList extends HTMLElement {
-  #rows = new Map<string, { repo: core.Repo; row: Element }>();
-  #hour = 0;
+  #rows: Map<string, Row> = new Map();
+  #hour: number = 0;
 
   // Shows these repositories in this order. The same object as last time means that nothing in it changed (core.keepUnchanged),
   // so its row is not even compared.
-  show(repos: readonly core.Repo[]) {
+  show(repos: readonly core.Repo[]): void {
     // The rows contain ages, which grow without any change to the data.
-    const hour = Math.floor(Date.now() / 3600000);
-    const older = hour !== this.#hour;
+    const hour: number = Math.floor(Date.now() / 3600000);
+    const older: boolean = hour !== this.#hour;
     this.#hour = hour;
-    const body = this.querySelector('tbody')!;
-    const focused = document.activeElement;
-    const wanted = new Set(repos.map(repo => repo.id));
+    const body: HTMLTableSectionElement = this.querySelector('tbody')!;
+    const focused: Element | null = document.activeElement;
+    const wanted: Set<string> = new Set(repos.map((repo: core.Repo): string => repo.id));
     for (const [id, { row }] of this.#rows)
       if (!wanted.has(id)) {
         row.remove();
         this.#rows.delete(id);
       }
-    repos.forEach((repo, index) => {
-      let entry = this.#rows.get(repo.id);
+    repos.forEach((repo: core.Repo, index: number): void => {
+      let entry: Row | undefined = this.#rows.get(repo.id);
       if (!entry) {
-        const texts = cells(repo);
+        const texts: string[] = cells(repo);
         entry = { repo, row: parse('<tr data-row="' + esc(repo.id) + '">' + texts.join('') + '</tr>') };
         made.set(entry.row, texts);
         this.#rows.set(repo.id, entry);
@@ -440,19 +459,21 @@ export class RepoList extends HTMLElement {
 }
 
 // What the charts of a repository's page show. Without a value there is no such chart.
-type Opened = core.OpenedWork | 'loading' | 'offline' | Error;
+export type Opened = core.OpenedWork | 'loading' | 'offline' | Error;
+export type Downloads = History | null | 'loading' | Error; // null: the registry does not know the package.
 export interface PageCharts {
-  history?: History | null | 'loading' | Error; // null: the registry does not know the package.
+  history?: Downloads;
   issues?: Opened;
   pulls?: Opened;
 }
-const openedKinds = [
+type OpenedChart = readonly [kind: OpenedKind, title: string, unit: Chart['unit']];
+const openedKinds: readonly OpenedChart[] = [
   ['issues', 'Issues opened per week', ['issue', 'issues']],
   ['pulls', 'PRs opened per week', ['PR', 'PRs']],
-] as const;
+];
 // The chart, or a text that says why there is none.
-function openedContent(read: Opened, unit: [string, string]) {
-  const many = unit[1];
+function openedContent(read: Opened, unit: Chart['unit']): Chart | string | Error {
+  const many: string = unit[1];
   if (read === 'offline') return 'Connect to GitHub to see when ' + many + ' were opened.';
   if (read === 'loading') return 'Reading when ' + many + ' were opened…';
   if (read instanceof Error) return read;
@@ -462,23 +483,23 @@ function openedContent(read: Opened, unit: [string, string]) {
 }
 
 export class RepoPage extends HTMLElement {
-  show(repo: core.Repo | null, back: Link, { history, ...opened }: PageCharts = {}) {
-    const parts = repo ? pageParts(repo, back) : [];
-    const files = repo?.releases.some(release => release.downloads);
-    const card = (name: string) =>
+  show(repo: core.Repo | null, back: Link, { history, ...opened }: PageCharts = {}): void {
+    const parts: string[] = repo ? pageParts(repo, back) : [];
+    const files: boolean | undefined = repo?.releases.some((release: core.Release): number => release.downloads);
+    const card = (name: string): string =>
       '<article class="repo-card"><data-chart class="' + name + '"></data-chart></article>';
     parts.splice(
       3,
       0,
       // The other two can appear while the page is open. After these, they do not take their places.
-      ...openedKinds.flatMap(([kind]) => (opened[kind] ? [card('of-' + kind)] : [])),
+      ...openedKinds.flatMap(([kind]: OpenedChart): string[] => (opened[kind] ? [card('of-' + kind)] : [])),
       ...(history !== undefined ? [card('of-weeks')] : []),
       ...(files ? [card('of-releases')] : []),
     );
     patch(this, parts);
     if (!repo) return;
     if (history !== undefined) {
-      const registry = repo.registry === 'npm' ? 'npm' : 'Packagist';
+      const registry: string = repo.registry === 'npm' ? 'npm' : 'Packagist';
       this.querySelector<DataChart>('.of-weeks')!.show(
         'Downloads per week',
         registry + ' package ' + repo.packageName + ', full weeks from Monday to Sunday (UTC)',
@@ -500,9 +521,9 @@ export class RepoPage extends HTMLElement {
         releasesChart(repo.releases),
       );
     for (const [kind, title, unit] of openedKinds) {
-      const read = opened[kind];
+      const read: Opened | undefined = opened[kind];
       if (!read) continue;
-      const cut = typeof read === 'object' && 'cut' in read && read.cut;
+      const cut: boolean = typeof read === 'object' && 'cut' in read && read.cut;
       this.querySelector<DataChart>('.of-' + kind)!.show(
         title,
         'Full weeks from Monday to Sunday (UTC), with those closed by now' +
@@ -517,31 +538,31 @@ export class RepoPage extends HTMLElement {
 
 // Numbers over time. The pointer, a finger or the arrow keys read single points, and a table has the same numbers.
 export class DataChart extends HTMLElement {
-  #shown = '';
+  #shown: string = '';
   #chart: Chart | null = null;
   #drawing: Drawing | null = null;
-  #width = 0;
-  #point = 0;
-  #resize = new ResizeObserver(() => {
+  #width: number = 0;
+  #point: number = 0;
+  #resize: ResizeObserver = new ResizeObserver((): void => {
     if (this.clientWidth !== this.#width) this.#draw();
   });
 
   constructor() {
     super();
     for (const type of ['pointermove', 'pointerdown', 'pointerleave'] as const)
-      this.addEventListener(type, event => this.#follow(event));
-    this.addEventListener('focusin', event => {
+      this.addEventListener(type, (event: PointerEvent): void => this.#follow(event));
+    this.addEventListener('focusin', (event: FocusEvent): void => {
       if (event.target === this.#plot) this.#read(this.#point);
     });
-    this.addEventListener('focusout', () => this.#read(null));
-    this.addEventListener('keydown', event => {
+    this.addEventListener('focusout', (): void => this.#read(null));
+    this.addEventListener('keydown', (event: KeyboardEvent): void => {
       if (event.target !== this.#plot) return;
       if (event.key === 'Escape') {
         this.#read(null);
         return;
       }
-      const end = this.#chart!.points.length - 1;
-      const next = {
+      const end: number = this.#chart!.points.length - 1;
+      const next: number | undefined = {
         ArrowLeft: this.#point - 1,
         ArrowDown: this.#point - 1,
         ArrowRight: this.#point + 1,
@@ -554,29 +575,29 @@ export class DataChart extends HTMLElement {
       this.#read(Math.min(Math.max(next, 0), end));
     });
   }
-  connectedCallback() {
+  connectedCallback(): void {
     this.#resize.observe(this);
   }
-  disconnectedCallback() {
+  disconnectedCallback(): void {
     this.#resize.disconnect();
   }
-  get #plot() {
+  get #plot(): HTMLElement | null {
     return this.querySelector<HTMLElement>('.chart-plot');
   }
 
   // A text says why there is no chart. After an error the user can try again, which the page hears as a `retry` event.
-  show(title: string, hint: string, content: Chart | string | Error) {
-    const failed = content instanceof Error;
-    const shown = JSON.stringify([title, hint, failed ? content.message : content]);
+  show(title: string, hint: string, content: Chart | string | Error): void {
+    const failure: string = content instanceof Error ? 'This could not be read: ' + content.message : '';
+    const shown: string = JSON.stringify([title, hint, failure || content]);
     if (shown === this.#shown) return;
     this.#shown = shown;
-    this.#chart = failed || typeof content === 'string' ? null : content;
-    const marks = this.#chart?.marks.length
+    this.#chart = content instanceof Error || typeof content === 'string' ? null : content;
+    const marks: string = this.#chart?.marks.length
       ? ' <span class="chart-key"><svg width="9" height="8" aria-hidden="true"><path class="chart-mark" d="M0 0h9l-4.5 8z"/></svg> Release</span>'
       : '';
-    const parts = (this.#chart?.parts ?? [])
+    const parts: string = (this.#chart?.parts ?? [])
       .map(
-        (name, index) =>
+        (name: string, index: number): string =>
           ' <span class="chart-key"><svg width="9" height="9" aria-hidden="true"><rect class="chart-part-' +
           index +
           '" width="9" height="9" rx="2"/></svg> ' +
@@ -595,15 +616,15 @@ export class DataChart extends HTMLElement {
           ]
         : [
             '<div class="chart-message"><p role="status">' +
-              esc(failed ? 'This could not be read: ' + content.message : content) +
+              esc(failure || content) +
               '</p>' +
-              (failed ? '<button class="button button-small">' + icon('refresh') + 'Try again</button>' : '') +
+              (failure ? '<button class="button button-small">' + icon('refresh') + 'Try again</button>' : '') +
               '</div>',
           ]),
     ]);
-    const retry = this.querySelector('button');
+    const retry: HTMLButtonElement | null = this.querySelector('button');
     if (retry)
-      retry.onclick = () => {
+      retry.onclick = (): void => {
         this.querySelector('h2')!.focus(); // The button is about to go away.
         this.dispatchEvent(new Event('retry', { bubbles: true }));
       };
@@ -613,7 +634,7 @@ export class DataChart extends HTMLElement {
     this.#draw();
   }
 
-  #draw() {
+  #draw(): void {
     this.#width = this.clientWidth;
     if (!this.#chart || !this.#width) return;
     this.#drawing = draw(this.#chart, this.#width);
@@ -621,32 +642,35 @@ export class DataChart extends HTMLElement {
     this.#read(document.activeElement === this.#plot ? this.#point : null);
   }
 
-  #follow(event: PointerEvent) {
-    const plot = this.#plot;
+  #follow(event: PointerEvent): void {
+    const plot: HTMLElement | null = this.#plot;
     if (!this.#drawing || !plot) return;
     if (event.type === 'pointerleave' || !plot.contains(event.target as Node)) {
       if (document.activeElement !== plot) this.#read(null);
       return;
     }
-    const at = event.clientX - plot.getBoundingClientRect().left;
-    const distance = (index: number) => Math.abs(this.#drawing!.x[index]! - at);
+    const at: number = event.clientX - plot.getBoundingClientRect().left;
+    const distance = (index: number): number => Math.abs(this.#drawing!.x[index]! - at);
     this.#read(
-      this.#drawing.x.reduce((nearest, _, index) => (distance(index) < distance(nearest) ? index : nearest), 0),
+      this.#drawing.x.reduce(
+        (nearest: number, _: number, index: number): number => (distance(index) < distance(nearest) ? index : nearest),
+        0,
+      ),
     );
   }
 
   // Shows one point next to the chart and tells screen readers about it, or shows none.
-  #read(point: number | null) {
-    const plot = this.#plot;
+  #read(point: number | null): void {
+    const plot: HTMLElement | null = this.#plot;
     if (!plot || !this.#chart || !this.#drawing) return;
     if (point !== null) this.#point = point;
-    const { label, value, detail } = this.#chart.points[this.#point]!;
-    const total = value.toLocaleString('en-US') + ' ' + this.#chart.unit[value === 1 ? 0 : 1];
-    const more = !detail ? '' : this.#chart.kind === 'line' ? 'Released ' + detail : detail;
+    const { label, value, detail }: Point = this.#chart.points[this.#point]!;
+    const total: string = value.toLocaleString('en-US') + ' ' + this.#chart.unit[value === 1 ? 0 : 1];
+    const more: string = !detail ? '' : this.#chart.kind === 'line' ? 'Released ' + detail : detail;
     plot.setAttribute('aria-valuenow', String(this.#point + 1));
     plot.setAttribute('aria-valuetext', label + ': ' + total + (more && '. ' + more));
-    const x = this.#drawing.x[this.#point]!;
-    const cursor = plot.querySelector('.chart-cursor');
+    const x: number = this.#drawing.x[this.#point]!;
+    const cursor: Element | null = plot.querySelector('.chart-cursor');
     cursor?.setAttribute('visibility', point === null ? 'hidden' : 'visible');
     cursor?.querySelector('line')?.setAttribute('transform', 'translate(' + x + ')');
     cursor
@@ -654,28 +678,28 @@ export class DataChart extends HTMLElement {
       ?.setAttribute('transform', 'translate(' + x + ' ' + this.#drawing.y[this.#point] + ')');
     plot
       .querySelectorAll('.chart-bar')
-      .forEach(bar =>
+      .forEach((bar: Element): boolean =>
         bar.classList.toggle('active', point !== null && bar.getAttribute('data-point') === String(point)),
       );
-    const readout = plot.querySelector<HTMLElement>('.chart-readout')!;
+    const readout: HTMLElement = plot.querySelector<HTMLElement>('.chart-readout')!;
     readout.hidden = point === null;
-    [total, label, more].forEach((text, index) => {
+    [total, label, more].forEach((text: string, index: number): void => {
       readout.children[index]!.textContent = text;
     });
     // Beside the point, on the side with room. Measured from the left edge, because the box gets narrower near the right one.
     readout.style.left = '0';
-    const right = x + 12 + readout.offsetWidth <= this.#width;
+    const right: boolean = x + 12 + readout.offsetWidth <= this.#width;
     readout.style.left = Math.max(0, right ? x + 12 : x - 12 - readout.offsetWidth) + 'px';
   }
 }
 
 // The figures at the top of a view, one card each.
 export class SummaryCards extends HTMLElement {
-  show(figures: core.Figure[]) {
+  show(figures: core.Figure[]): void {
     patch(
       this,
       figures.map(
-        ({ label, icon: name, tone, value, note }) =>
+        ({ label, icon: name, tone, value, note }: core.Figure): string =>
           '<article class="summary-card"><div class="summary-head">' +
           label +
           ' <span class="summary-icon ' +
@@ -696,15 +720,17 @@ export class SummaryCards extends HTMLElement {
 // Messages at the edge of the window. Errors stay until they are closed; the others leave after five seconds.
 export class ToastList extends HTMLElement {
   // `closed` runs when the user closes the message, not when it leaves by itself.
-  show(message: string, error: boolean, closed = () => {}) {
+  show(message: string, error: boolean, closed: () => void = (): void => {}): void {
     this.place();
-    const items = this.#current();
+    const items: HTMLElement[] = this.#current();
     // A repeated message replaces the first one. With four on the screen, the oldest makes room, errors last.
-    const old =
-      items.find(item => item.querySelector('p')!.textContent === message) ??
-      (items.length < 4 ? null : (items.find(item => !item.classList.contains('error')) ?? items[0]));
+    const old: HTMLElement | null | undefined =
+      items.find((item: HTMLElement): boolean => item.querySelector('p')!.textContent === message) ??
+      (items.length < 4
+        ? null
+        : (items.find((item: HTMLElement): boolean => !item.classList.contains('error')) ?? items[0]));
     if (old) this.#dismiss(old);
-    const item = parse(
+    const item: HTMLElement = parse(
       '<div class="toast' +
         (error ? ' error" role="alert' : '') +
         '">' +
@@ -714,9 +740,9 @@ export class ToastList extends HTMLElement {
         '</p>' +
         '<button type="button" class="toast-close" aria-label="Dismiss">×</button></div>',
     ) as HTMLElement;
-    item.querySelector('button')!.onclick = () => {
-      const items = this.#current();
-      const index = items.indexOf(item);
+    item.querySelector('button')!.onclick = (): void => {
+      const items: HTMLElement[] = this.#current();
+      const index: number = items.indexOf(item);
       this.#dismiss(item);
       (items[index + 1] ?? items[index - 1])?.querySelector('button')?.focus();
       closed();
@@ -725,7 +751,7 @@ export class ToastList extends HTMLElement {
     // Not a CSS animation: that would run again whenever the list moves.
     fold(item, true, ToastList.#right);
     if (error) return;
-    const leave = () => {
+    const leave = (): void => {
       if (!item.inert && this.matches(':hover, :focus-within')) setTimeout(leave, 1000);
       else this.#dismiss(item);
     };
@@ -733,34 +759,36 @@ export class ToastList extends HTMLElement {
   }
 
   // fadeInRight and fadeOutRight.
-  static readonly #right = { transform: 'translateX(100%)' };
+  static readonly #right: Keyframe = { transform: 'translateX(100%)' };
 
   // Those that are not on their way out.
-  #current() {
-    return [...this.children].filter((item): item is HTMLElement => item instanceof HTMLElement && !item.inert);
+  #current(): HTMLElement[] {
+    return [...this.children].filter(
+      (item: Element): item is HTMLElement => item instanceof HTMLElement && !item.inert,
+    );
   }
 
   // More than one of the button, the timer and a new message can ask for the same one.
-  #dismiss(item: HTMLElement) {
+  #dismiss(item: HTMLElement): void {
     if (item.inert) return;
     item.inert = true;
-    fold(item, false, ToastList.#right).onfinish = () => item.remove();
+    fold(item, false, ToastList.#right).onfinish = (): void => item.remove();
   }
 
   // Everything outside an open dialog is inactive, so the messages have to be inside it. The connection dialog can open on
   // top of the editor and comes after it in the page. The open list of notifications would cover them, and a click on one
   // would close it.
-  place() {
-    const home = [...document.querySelectorAll('dialog[open], :popover-open')].at(-1) ?? document.body;
+  place(): void {
+    const home: Element = [...document.querySelectorAll('dialog[open], :popover-open')].at(-1) ?? document.body;
     if (this.parentElement !== home) home.append(this);
   }
 }
 
 // How far the running job is. Only the step is announced to screen readers, not every count.
 export class SyncProgress extends HTMLElement {
-  show(progress: Progress | null) {
-    const step = this.querySelector('[role=status]')!;
-    const bar = this.querySelector('progress')!;
+  show(progress: Progress | null): void {
+    const step: Element = this.querySelector('[role=status]')!;
+    const bar: HTMLProgressElement = this.querySelector('progress')!;
     this.classList.toggle('running', !!progress);
     if (step.textContent !== (progress?.step ?? '')) step.textContent = progress?.step ?? '';
     this.querySelector('span')!.textContent = progress?.total ? progress.done + ' of ' + progress.total : '';
@@ -773,18 +801,18 @@ export class SyncProgress extends HTMLElement {
 
 // One checkbox for each type of repository in the list, with how many there are. What is not checked is hidden.
 export class TypeFilter extends HTMLElement {
-  readonly off = new Set<core.RepoType>();
+  readonly off: Set<core.RepoType> = new Set();
 
   constructor() {
     super();
     // These run before the page's own listeners, which then find the new state in `off`.
-    this.addEventListener('change', event => {
-      const box = event.target;
+    this.addEventListener('change', (event: Event): void => {
+      const box: EventTarget | null = event.target;
       if (!(box instanceof HTMLInputElement)) return;
       if (box.checked) this.off.delete(box.value as core.RepoType);
       else this.off.add(box.value as core.RepoType);
     });
-    this.addEventListener('click', event => {
+    this.addEventListener('click', (event: PointerEvent): void => {
       if (!(event.target instanceof HTMLButtonElement)) return;
       this.off.clear();
       this.querySelector('input')!.focus(); // The button is about to go away.
@@ -793,14 +821,16 @@ export class TypeFilter extends HTMLElement {
   }
 
   // `repos` is the whole list of the current view.
-  show(repos: readonly core.Repo[]) {
-    const counts = new Map<core.RepoType, number>();
+  show(repos: readonly core.Repo[]): void {
+    const counts: Map<core.RepoType, number> = new Map();
     for (const type of repos.flatMap(core.typesOf)) counts.set(type, (counts.get(type) ?? 0) + 1);
     // An unchecked one stays also when there is nothing left to hide, or it could not be checked again.
-    const types = core.repoTypes.filter(type => type !== 'archived' && (counts.has(type) || this.off.has(type)));
+    const types: core.RepoType[] = core.repoTypes.filter(
+      (type: core.RepoType): boolean => type !== 'archived' && (counts.has(type) || this.off.has(type)),
+    );
     patch(this, [
       ...types.map(
-        type =>
+        (type: core.RepoType): string =>
           '<label class="type"><input type="checkbox" value="' +
           type +
           '">' +
@@ -812,7 +842,7 @@ export class TypeFilter extends HTMLElement {
       ),
       ...(this.off.size ? ['<button type="button" class="type-all">Show all types</button>'] : []),
     ]);
-    this.querySelectorAll('input').forEach(box => {
+    this.querySelectorAll('input').forEach((box: HTMLInputElement): void => {
       box.checked = !this.off.has(box.value as core.RepoType);
     });
   }
@@ -824,26 +854,28 @@ customElements.define('sync-progress', SyncProgress);
 customElements.define('toast-list', ToastList);
 
 export class NoticeList extends HTMLElement {
-  #entries = new Map<string, HTMLElement>();
+  #entries: Map<string, HTMLElement> = new Map();
 
   // Shows these notifications in this order; `about` gives the text of one. There is one element per id and not per position,
   // because new ones come first: a button with the focus would then belong to another notification.
-  show(notices: readonly Notice[], about: (notice: Notice) => string) {
-    const list = this.querySelector('ul')!;
-    const focused = this.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
-    const before = [...list.children];
-    const from = before.findIndex(entry => entry.contains(focused));
-    const wanted = new Set(notices.map(notice => notice.id));
+  show(notices: readonly Notice[], about: (notice: Notice) => string): void {
+    const list: HTMLUListElement = this.querySelector('ul')!;
+    const focused: HTMLElement | null = this.contains(document.activeElement)
+      ? (document.activeElement as HTMLElement)
+      : null;
+    const before: Element[] = [...list.children];
+    const from: number = before.findIndex((entry: Element): boolean => entry.contains(focused));
+    const wanted: Set<string> = new Set(notices.map((notice: Notice): string => notice.id));
     for (const [id, entry] of this.#entries)
       if (!wanted.has(id)) {
         entry.remove();
         this.#entries.delete(id);
       }
-    notices.forEach((notice, index) => {
-      const entry = this.#entries.get(notice.id) ?? document.createElement('li');
+    notices.forEach((notice: Notice, index: number): void => {
+      const entry: HTMLElement = this.#entries.get(notice.id) ?? document.createElement('li');
       this.#entries.set(notice.id, entry);
       entry.className = notice.read ? 'notice' : 'notice unread';
-      const at = new Date(notice.at);
+      const at: Date = new Date(notice.at);
       patch(entry, [
         icon(notice.error ? 'alert' : 'info'),
         '<p>' + esc(about(notice)) + '</p>',
@@ -869,20 +901,22 @@ export class NoticeList extends HTMLElement {
       ]);
       if (list.children[index] !== entry) list.insertBefore(entry, list.children[index] ?? null);
     });
-    this.querySelector<HTMLElement>('#readAll')!.hidden = notices.every(notice => notice.read);
-    this.querySelector<HTMLElement>('#retryAll')!.hidden = !notices.some(notice => notice.retry);
+    this.querySelector<HTMLElement>('#readAll')!.hidden = notices.every((notice: Notice): boolean => notice.read);
+    this.querySelector<HTMLElement>('#retryAll')!.hidden = !notices.some((notice: Notice): Task | null => notice.retry);
     this.querySelector<HTMLElement>('.notices-empty')!.hidden = !!notices.length;
     // Nothing here had the focus, or patch() has already given it to the same button.
     if (!focused || (!focused.isConnected && this.contains(document.activeElement))) return;
     // A button that is still there lost the focus when its entry moved. One that is gone passes it on to the same button of
     // the next entry, so that several can be marked in a row.
-    const next =
+    const next: HTMLElement | undefined =
       focused.isConnected && !focused.hidden
         ? focused
         : before
             .slice(from + 1)
-            .flatMap(entry => [...entry.querySelectorAll('button')])
-            .find(button => button.isConnected && button.textContent === focused.textContent);
+            .flatMap((entry: Element): HTMLButtonElement[] => [...entry.querySelectorAll('button')])
+            .find(
+              (button: HTMLButtonElement): boolean => button.isConnected && button.textContent === focused.textContent,
+            );
     if (document.activeElement !== next) (next ?? this.querySelector('h2')!).focus({ preventScroll: next === focused });
   }
 }
@@ -890,9 +924,9 @@ customElements.define('notice-list', NoticeList);
 
 export class HelpPage extends HTMLElement {
   // Shows the part an address names, or the top.
-  show(id: string) {
+  show(id: string): void {
     patch(this, helpCards());
-    const target = id.startsWith('help/') ? document.getElementById(id) : null;
+    const target: HTMLElement | null = id.startsWith('help/') ? document.getElementById(id) : null;
     if (target) target.focus();
     else scrollTo(0, 0);
   }
