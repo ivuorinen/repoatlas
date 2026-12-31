@@ -221,8 +221,8 @@ export type Unchecked<Type> = { readonly [Key in keyof Type]?: JsonValue };
 // `private` is from older data.
 export type RepoInput = Unchecked<Repo & { private: boolean }>;
 // Other values for some fields. They are checked like any others. An owner or a name needs Repository.parse(), because
-// it can be wrong.
-export type Changes = Omit<RepoInput, keyof Slug>;
+// it can be wrong, and so does an id, because another entry may have it.
+export type Changes = Omit<RepoInput, keyof Slug | 'id' | 'githubId'>;
 type NoteField = 'notes' | 'lifecycleNote';
 // For a field, the old text and the new one.
 type Translations = Partial<Record<NoteField, Record<string, string>>>;
@@ -1315,7 +1315,8 @@ export function repositoryMatches(value: JsonValue | undefined, repo: Slug): boo
 export function validPackageName(registry: PackageRegistry, name: JsonValue | undefined): name is PackageName {
   if (typeof name !== 'string') return false;
   if (registry === 'npm') return /^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/i.test(name);
-  return /^[a-z0-9]([_.-]?[a-z0-9]+)*\/[a-z0-9](([_.]|-{1,2})?[a-z0-9]+)*$/.test(name);
+  // Each repetition starts with a separator, so there is only one way to read a name and the check is always fast.
+  return /^[a-z0-9]+(?:[_.-][a-z0-9]+)*\/[a-z0-9]+(?:(?:[_.]|-{1,2})[a-z0-9]+)*$/.test(name);
 }
 
 export function packageUrl(repo: Pick<Repo, 'registry' | 'packageName'>): string {

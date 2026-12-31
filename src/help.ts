@@ -152,7 +152,7 @@ const texts = (n: core.Limits): Record<Topic, string> => ({
   'significant-release':
     'The last release that mattered to users. Only you enter it. The list shows it instead of the latest release.',
   package:
-    'The package on npm or Packagist. While there is none, a refresh looks for it in <code>package.json</code> and <code>composer.json</code>, and accepts it only when the registry links back to this repository. A name that the registry does not know is asked for again only when you refresh this repository by itself. When you choose <b>No registry</b>, the name and the numbers of the package are removed.',
+    'The package on npm or Packagist. While there is none, a refresh looks for it in <code>package.json</code> and <code>composer.json</code>, and accepts it only when the registry links back to this repository. A name that the registry does not know is asked for again only when you refresh this repository by itself. When you choose <b>No registry</b>, the name and the numbers of the package are removed. When you choose another package, its numbers are missing until a refresh reads them.',
   topics: 'The topics set on GitHub, at most 20.',
   license: 'The license that GitHub recognizes in the repository.',
   'default-branch': 'The branch that commits, releases and CI are compared with.',

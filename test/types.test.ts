@@ -117,8 +117,8 @@ test('Biome refuses types that say nothing, and caught errors, which have none',
 });
 
 const accept = <Type>(_value: Type): void => {};
-// Never called: none of this may compile. `npm run types` fails when a line with @ts-expect-error has no error any more.
-// The lines without one show that the rest of each value is right.
+// Never called: none of this may compile. `npm run types` fails when a line with @ts-expect-error has no error any
+// more. The lines without one show that the rest of each value is right.
 export function impossible(
   { repo, repository, name, at }: { repo: Repo; repository: Repository; name: PackageName; at: Timestamp },
   { task, store, jobs }: { task: Task; store: Store; jobs: Jobs },
@@ -139,6 +139,11 @@ export function impossible(
   repository.with({ notes: 'New' });
   // @ts-expect-error
   repository.with({ name: 'new' });
+  // Neither can an id change on its own: another entry may have it.
+  // @ts-expect-error
+  repository.with({ id: repo.id });
+  // @ts-expect-error
+  repository.with({ githubId: 2 });
   // @ts-expect-error
   store.replace([repo]);
 

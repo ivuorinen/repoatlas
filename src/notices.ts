@@ -1,7 +1,7 @@
 import type { RepoId } from './core.ts';
 
-// What the list of notifications contains. Pure, and it imports types only: a build that has to go back to an older app still
-// needs this file next to store.ts, because the database keeps what it describes.
+// What the list of notifications contains. Pure, and it imports types only: a build that has to go back to an older app
+// still needs this file next to store.ts, because the database keeps what it describes.
 
 // What a job was asked to do, which is also what a retry asks for. `ids` are repositories whose metrics are read.
 export interface SyncTask {

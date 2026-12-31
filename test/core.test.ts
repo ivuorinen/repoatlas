@@ -544,6 +544,9 @@ test('package names follow each registry naming rules', (): void => {
   assert.equal(core.validPackageName('packagist', 'vendor/pkg--name'), true);
   assert.equal(core.validPackageName('packagist', 'Vendor/Pkg'), false);
   assert.equal(core.validPackageName('packagist', 'monolog'), false);
+  // An expression that tries every way to split a long name would never end here.
+  assert.equal(core.validPackageName('packagist', 'a'.repeat(200)), false);
+  assert.equal(core.validPackageName('packagist', 'vendor/' + 'a'.repeat(200) + '!'), false);
   assert.equal(
     core.packageUrl(repo({ registry: 'npm', packageName: '@scope/pkg' })),
     'https://www.npmjs.com/package/@scope/pkg',

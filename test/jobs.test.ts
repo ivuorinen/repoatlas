@@ -246,7 +246,8 @@ test('the download history needs no token and saves nothing', async (): Promise<
   if (named.registry === 'none') assert.fail('It has a package.');
   const jobs: Jobs = await start([named]);
   const before: readonly Repo[] = unwrap(await store.all()).data;
-  assert.equal(unwrap(await jobs.history(named.registry, named.packageName)), null); // The stub's registries answer 404.
+  // The stub's registries answer 404.
+  assert.equal(unwrap(await jobs.history(named.registry, named.packageName)), null);
   assert.deepEqual(calls.map((call: Call): string => new URL(call.url).hostname).sort(), [
     'api.npmjs.org',
     'registry.npmjs.org',

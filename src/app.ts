@@ -800,7 +800,10 @@ $('repoForm').addEventListener('submit', async (event: SubmitEvent): Promise<voi
   }
   const id: string = field('repoId').value;
   const form: Record<string, string> = formValues();
-  const edited = (key: string): boolean => form[key] !== shown[key];
+  const edited = (key: string): boolean => !field(key).disabled && form[key] !== shown[key];
+  // The name of a package means nothing without its registry, so both are saved when one was edited.
+  const paired: readonly EditableField[] =
+    edited('registry') || edited('packageName') ? ['registry', 'packageName'] : [];
   // Everything is worked out from `current`, because a sync or another tab may have changed the entry since the editor
   // opened.
   const saved: boolean = await save((current: core.Portfolio): Result<core.Portfolio> => {
@@ -814,7 +817,9 @@ $('repoForm').addEventListener('submit', async (event: SubmitEvent): Promise<voi
       return fail('invalid', 'This repository is already in the portfolio.');
     const values: Record<string, string | undefined> = Object.fromEntries(
       editable
-        .filter((field: EditableField): boolean => field !== 'decision' && (!same || edited(field)))
+        .filter(
+          (field: EditableField): boolean => field !== 'decision' && (!same || edited(field) || paired.includes(field)),
+        )
         .map((field: EditableField): [EditableField, string | undefined] => [field, form[field]]),
     );
     const read: Result<core.Repository> = core.Repository.parse({
@@ -837,7 +842,12 @@ $('repoForm').addEventListener('submit', async (event: SubmitEvent): Promise<voi
       );
     // Values read from the previous package must not be attributed to a different one.
     if (same && (registry !== same.registry || packageName !== same.packageName))
-      updated = updated.with({ registryDependents: null, packageDeprecated: null, packageDeprecationNote: '' });
+      updated = updated.with({
+        registryDownloads: edited('registryDownloads') ? updated.data.registryDownloads : null,
+        registryDependents: null,
+        packageDeprecated: null,
+        packageDeprecationNote: '',
+      });
     const next: Result<core.Portfolio> = old ? current.replace(old, updated) : current.add(updated);
     if (!next.ok) return next;
     const choice: core.Decision | null = core.oneOf(core.decisions, form.decision) ?? null;

@@ -80,8 +80,8 @@ export interface Store extends List<core.Portfolio> {
   dismissed: Keyed<true>;
   close(): void;
 }
-// How a list is saved: `parse` checks one saved entry, `data` gives what is saved of one, and `join` and `split` turn the
-// entries into the whole list and back.
+// How a list is saved: `parse` checks one saved entry, `data` gives what is saved of one, and `join` and `split` turn
+// the entries into the whole list and back.
 interface Form<Item, Whole> {
   parse(saved: JsonValue): Result<Item>;
   data(item: Item): { readonly id: string };

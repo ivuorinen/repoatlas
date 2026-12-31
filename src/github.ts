@@ -772,7 +772,8 @@ export function createClient(
   ): Promise<Result<BatchResult>> {
     const result: BatchCounts = { updated: 0, warned: 0, rateLimited: false };
     const asked: core.RepoId[] = repos.map((repo: core.Repo): core.RepoId => repo.id);
-    const failed: Set<core.RepoId> = new Set(asked); // Until it was read, so that what a rate limit leaves out counts, too.
+    // Failed until it was read, so that what a rate limit leaves out counts, too.
+    const failed: Set<core.RepoId> = new Set(asked);
     const lacking: Set<string> = new Set();
     let warning: string = '';
     const read: Result<void> = await each(
