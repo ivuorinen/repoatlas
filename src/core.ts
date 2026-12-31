@@ -648,8 +648,7 @@ export function normalizeRepo(input: RepoInput & Slug): Repo {
 // One repository from a file, the database or an older version of the app.
 export function parseRepository(value: JsonValue): Result<Repo> {
   if (!isObject(value)) return invalid('Invalid repository.');
-  const { owner = '', name = '' }: RepoInput = value;
-  const slug: Slug | null = parseRepo(owner + '/' + name);
+  const slug: Slug | null = parseRepo((value.owner ?? '') + '/' + (value.name ?? ''));
   return slug ? { ok: true, value: normalizeRepo({ ...value, ...slug }) } : invalid('Invalid GitHub identifier.');
 }
 

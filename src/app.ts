@@ -329,7 +329,7 @@ async function start(): Promise<void> {
   const read: Result<void> = await load();
   render();
   const restore: string = ' Import a backup to continue.';
-  if (!decided.ok) text('storageStatus', decided.failure.message + (decided.failure.kind === 'storage' ? restore : ''));
+  if (!decided.ok) text('storageStatus', decided.failure.message + (decided.failure.kind === 'damaged' ? restore : ''));
   else if (!read.ok) text('storageStatus', read.failure.message);
   // Repeated on every visit until there is a portfolio again, because the damaged data is still there to be rescued.
   else if (!repos.length && !oldRepos(localStorage).ok)
@@ -394,7 +394,8 @@ async function report(
       id: Date.now().toString(36) + Math.random().toString(36).slice(2),
       now: Date.now(),
       max: core.limits.notices,
-      current: (old: string): string | undefined => core.findRepo(repos, old)?.id,
+      // While the list cannot be read, nobody knows which repositories are gone, so none is.
+      current: (old: string): string | undefined => (known.ok ? core.findRepo(repos, old)?.id : old),
     };
     return await store.notices.update((list: readonly Notice[]): Notice[] =>
       record(list, { ran, message, ...outcome }, place),
@@ -1023,8 +1024,8 @@ $('publicForm').addEventListener('submit', (event: SubmitEvent): void => {
 });
 async function importPublic(name: string): Promise<void> {
   const task: Task = { job: 'import', user: name };
-  await opened; // The worker does not create the database.
-  const imported: Answer<'importPublic'> = await call('importPublic', name);
+  const store: Result<Store> = await opened; // The worker does not create the database.
+  const imported: Answer<'importPublic'> = store.ok ? await call('importPublic', name) : store;
   if (!imported.ok) {
     const { failure }: Failed = imported;
     await report(task, 'The import of ' + name + ' failed. ' + failure.message, { retry: task, failure });

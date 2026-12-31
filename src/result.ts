@@ -2,7 +2,8 @@
 // The type of a function then says that it can fail, and the compiler refuses the value until the code has looked. Only
 // mistakes in the program throw. Plain objects, because the worker sends them to the page: a class or an Error would
 // lose its type on the way.
-export type FailureKind = 'busy' | 'disconnected' | 'missing' | 'invalid' | 'storage' | 'other';
+// `storage` is what the browser refuses, such as a full disk. `damaged` is what it saved, but nobody can read any more.
+export type FailureKind = 'busy' | 'disconnected' | 'missing' | 'invalid' | 'storage' | 'damaged' | 'other';
 export type Failure =
   | { kind: FailureKind; message: string }
   // Too many requests. `until` is when they are allowed again, in milliseconds, or null when the answer did not say.

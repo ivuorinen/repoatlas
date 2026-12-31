@@ -77,8 +77,9 @@ export interface Store extends List<core.Repo> {
   dismissed: Keyed<true>;
   close(): void;
 }
-// An entry of a list, and the text it is saved as.
+// An entry of a list, with the id and the text it is saved as.
 interface Entry<Item> {
+  id: string;
   text: string;
   item: Item;
 }
@@ -178,7 +179,7 @@ export async function openStore(first: () => Result<Contents>): Promise<Result<S
     // so a different object means a real change.
     let known: Map<string, Entry<Item>> = new Map();
     const remember = (entries: Entry<Item>[]): Item[] => {
-      known = new Map(entries.map((entry: Entry<Item>): [string, Entry<Item>] => [entry.item.id, entry]));
+      known = new Map(entries.map((entry: Entry<Item>): [string, Entry<Item>] => [entry.id, entry]));
       return entries.map(({ item }: Entry<Item>): Item => item);
     };
     // A damaged entry fails the whole list, because leaving it out would look like a loss, and a change would then
@@ -186,12 +187,14 @@ export async function openStore(first: () => Result<Contents>): Promise<Result<S
     function read(saved: JsonValue[]): Result<Item[]> {
       const entries: Entry<Item>[] = [];
       for (const value of saved) {
+        if (!core.isObject(value) || typeof value.id !== 'string')
+          return fail('damaged', 'A saved entry has no valid id.');
+        const id: string = value.id;
         const text: string = JSON.stringify(value);
-        const id: string = core.isObject(value) ? String(value.id) : '';
         const old: Entry<Item> | undefined = known.get(id);
         const item: Result<Item> = old?.text === text ? ok(old.item) : parse(value);
-        if (!item.ok) return fail('storage', 'The saved entry ' + id + ' is damaged. ' + item.failure.message);
-        entries.push({ text, item: item.value });
+        if (!item.ok) return fail('damaged', 'The saved entry ' + id + ' is damaged. ' + item.failure.message);
+        entries.push({ id, text, item: item.value });
       }
       return ok(remember(entries));
     }
@@ -205,7 +208,7 @@ export async function openStore(first: () => Result<Contents>): Promise<Result<S
       const saved: Result<void> = await done;
       return written.ok ? saved : written;
     }
-    const entryOf = (item: Item): Entry<Item> => ({ text: JSON.stringify(item), item });
+    const entryOf = (item: Item): Entry<Item> => ({ id: item.id, text: JSON.stringify(item), item });
     return {
       async all(): Promise<Result<Item[]>> {
         const saved: Result<JsonValue[]> = await ask(

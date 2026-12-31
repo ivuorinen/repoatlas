@@ -162,19 +162,32 @@ test('a damaged saved repository is named, and neither left out nor overwritten'
   const store: Store = await open(seed(repo('a', 1)));
   await damage('repos', { id: 'gh-9', owner: 5 });
   const before: JsonValue[] = await kept('repos');
-  failsAs(await store.all(), 'storage', /^The saved entry gh-9 is damaged\. /);
+  failsAs(await store.all(), 'damaged', /^The saved entry gh-9 is damaged\. /);
   let ran: boolean = false;
   failsAs(
     await store.update((): Repo[] => {
       ran = true;
       return [];
     }),
-    'storage',
+    'damaged',
     /^The saved entry gh-9 is damaged\. /,
   );
   assert.equal(ran, false);
   assert.deepEqual(await kept('repos'), before);
   assert.deepEqual(unwrap(await store.notices.all()), [], 'the notifications are another list');
+});
+test('an entry saved under another id than its own moves to the right one with the next change', async (): Promise<void> => {
+  const store: Store = await open(seed(repo('a', 1)));
+  await damage('repos', { ...repo('b'), id: 'gh-77' });
+  assert.deepEqual(ids(unwrap(await store.all())), ['gh-1', 'example/b']);
+  unwrap(await store.update((repos: readonly Repo[]): Repo[] => [...repos]));
+  assert.deepEqual(ids(unwrap(await store.all())), ['example/b', 'gh-1']);
+  unwrap(
+    await store.update((repos: readonly Repo[]): Repo[] => repos.filter((item: Repo): boolean => !!item.githubId)),
+  );
+  assert.deepEqual(ids(unwrap(await store.all())), ['gh-1']);
+  await damage('repos', { ...repo('b'), id: 5 });
+  failsAs(await store.all(), 'damaged', /^A saved entry has no valid id\.$/);
 });
 test('a backup replaces everything, also a list with a damaged entry', async (): Promise<void> => {
   const [one, two]: [Store, Store] = await Promise.all([open(seed(repo('a', 1), repo('b', 2))), open(seed())]);
@@ -191,7 +204,7 @@ test('a damaged saved notification is named and does not hide the repositories',
   const store: Store = await open(seed(repo('a', 1)));
   unwrap(await store.notices.update((): Notice[] => [notice('n1')]));
   await damage('notices', { id: 'n2', at: 'yesterday' });
-  failsAs(await store.notices.all(), 'storage', /^The saved entry n2 is damaged\. Invalid notification\.$/);
+  failsAs(await store.notices.all(), 'damaged', /^The saved entry n2 is damaged\. Invalid notification\.$/);
   assert.deepEqual(ids(unwrap(await store.all())), ['gh-1']);
   // Another form of retry than this version knows is dropped, not refused.
   await damage('notices', { ...notice('n2'), retry: { job: 'unknown' } });

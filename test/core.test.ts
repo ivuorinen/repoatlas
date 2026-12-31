@@ -59,6 +59,8 @@ test('a damaged file is refused with the reason', (): void => {
     [[clean, null], /Invalid repository/],
     [[clean, { owner: 'example' }], /Invalid GitHub identifier/],
     [[clean, { owner: 5, name: {} }], /Invalid GitHub identifier/],
+    [[clean, { owner: null, name: 'app' }], /Invalid GitHub identifier/],
+    [[clean, { owner: 'example', name: null }], /Invalid GitHub identifier/],
     [[clean, { ...clean, owner: 'example' }], /Duplicate repository/],
   ];
   for (const [content, message] of files)
