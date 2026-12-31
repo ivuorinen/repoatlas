@@ -1,34 +1,51 @@
-export type Decision = 'KEEP' | 'MAINTAIN' | 'FOCUS' | 'ARCHIVE';
+// The values a field can have, in the order the page shows them. The type of a field comes from its list: a value that is
+// only in the type would compile, and normalizeRepo would then drop it from everything that is saved.
+type Decisions = readonly ['KEEP', 'MAINTAIN', 'FOCUS', 'ARCHIVE'];
+type Lifecycles = readonly ['active', 'maintenance', 'legacy', 'archive-review', 'archived'];
+type SecurityStates = readonly ['unknown', 'good', 'attention', 'blocked'];
+type Registries = readonly ['none', 'npm', 'packagist'];
+type CiStates = readonly ['unknown', 'passing', 'failing', 'none'];
+export type Decision = Decisions[number];
 export type DecisionSource = 'automatic' | 'manual';
-export type Lifecycle = 'active' | 'maintenance' | 'legacy' | 'archive-review' | 'archived';
-export type Security = 'unknown' | 'good' | 'attention' | 'blocked';
-export type PackageRegistry = 'npm' | 'packagist';
-export type Registry = 'none' | PackageRegistry;
-export type CiStatus = 'unknown' | 'passing' | 'failing' | 'none';
+export type Lifecycle = Lifecycles[number];
+export type Security = SecurityStates[number];
+export type Registry = Registries[number];
+export type PackageRegistry = Exclude<Registry, 'none'>;
+export type CiStatus = CiStates[number];
 export type Visibility = 'public' | 'private' | 'internal';
-// What the usage rules compare, and what a decision remembers.
-export type UsageField = 'registryDownloads' | 'dependents' | 'internalUsers';
-export type BasisNumber = UsageField | 'openIssues' | 'openPrs' | 'severeAlerts' | 'botPrs';
-export type NumericField =
-  | BasisNumber
-  | 'releaseDownloads'
-  | 'dependabotOpen'
-  | 'stars'
-  | 'forks'
-  | 'watchers'
-  | 'registryDependents'
-  | 'internalIssues'
-  | 'internalPrs'
-  | 'botIssues'
-  | 'commitsSinceRelease'
-  | 'imageDownloads';
+// What the usage rules compare, what a decision remembers, and every field that holds a number.
+type UsageFields = readonly ['registryDownloads', 'dependents', 'internalUsers'];
+type BasisNumbers = readonly [...UsageFields, 'openIssues', 'openPrs', 'severeAlerts', 'botPrs'];
+type NumericFields = readonly [
+  'dependents',
+  'internalUsers',
+  'registryDownloads',
+  'releaseDownloads',
+  'openIssues',
+  'openPrs',
+  'dependabotOpen',
+  'severeAlerts',
+  'stars',
+  'forks',
+  'watchers',
+  'registryDependents',
+  'internalIssues',
+  'internalPrs',
+  'botIssues',
+  'botPrs',
+  'commitsSinceRelease',
+  'imageDownloads',
+];
+export type UsageField = UsageFields[number];
+export type BasisNumber = BasisNumbers[number];
+export type NumericField = NumericFields[number];
 
-export const decisions: readonly Decision[] = ['KEEP', 'MAINTAIN', 'FOCUS', 'ARCHIVE'];
-export const lifecycles: readonly Lifecycle[] = ['active', 'maintenance', 'legacy', 'archive-review', 'archived'];
-export const securityStates: readonly Security[] = ['unknown', 'good', 'attention', 'blocked'];
-export const registries: readonly Registry[] = ['none', 'npm', 'packagist'];
-export const ciStates: readonly CiStatus[] = ['unknown', 'passing', 'failing', 'none'];
-export const numericFields: readonly NumericField[] = [
+export const decisions: Decisions = ['KEEP', 'MAINTAIN', 'FOCUS', 'ARCHIVE'];
+export const lifecycles: Lifecycles = ['active', 'maintenance', 'legacy', 'archive-review', 'archived'];
+export const securityStates: SecurityStates = ['unknown', 'good', 'attention', 'blocked'];
+export const registries: Registries = ['none', 'npm', 'packagist'];
+export const ciStates: CiStates = ['unknown', 'passing', 'failing', 'none'];
+export const numericFields: NumericFields = [
   'dependents',
   'internalUsers',
   'registryDownloads',
@@ -226,7 +243,7 @@ export function cleanNumber(value: unknown): number | null {
   return Number.isSafeInteger(number) && number >= 0 ? number : null;
 }
 
-const basisNumbers: readonly BasisNumber[] = [
+const basisNumbers: BasisNumbers = [
   'registryDownloads',
   'dependents',
   'internalUsers',
@@ -360,7 +377,7 @@ function majorChange(repo: Repo, basis: DecisionBasis, now: number, context?: Po
     return 'The repository is now among the most-starred in the portfolio.';
   // Registry dependents and image downloads stay out of these two rules: the deps.dev count resets with each
   // npm release, and an all-time download total cannot fall and grows without any change in use.
-  const usage: readonly UsageField[] = ['registryDownloads', 'dependents', 'internalUsers'];
+  const usage: UsageFields = ['registryDownloads', 'dependents', 'internalUsers'];
   const dropped: boolean = usage.some(
     (key: UsageField): boolean =>
       basis[key]! >= limits.usageBeforeDrop[key] &&
@@ -738,9 +755,11 @@ const internalWork = (repo: Repo): number => (repo.internalIssues ?? 0) + (repo.
 const automatedWork = (repo: Repo): number => (repo.botIssues ?? 0) + (repo.botPrs ?? 0);
 
 // The kinds of repository there are. A plain repository is a source; the filter has no 'archived', because that is a view.
-export type SpecialType = 'fork' | 'template' | 'mirror';
-export type RepoType = Visibility | SpecialType | 'source' | 'archived';
-export const repoTypes: readonly RepoType[] = [
+type SpecialTypes = readonly ['fork', 'template', 'mirror'];
+type RepoTypes = readonly ['public', 'private', 'internal', 'source', ...SpecialTypes, 'archived'];
+export type SpecialType = SpecialTypes[number];
+export type RepoType = RepoTypes[number];
+export const repoTypes: RepoTypes = [
   'public',
   'private',
   'internal',
@@ -750,7 +769,7 @@ export const repoTypes: readonly RepoType[] = [
   'mirror',
   'archived',
 ];
-const specialTypes: readonly SpecialType[] = ['fork', 'template', 'mirror'];
+const specialTypes: SpecialTypes = ['fork', 'template', 'mirror'];
 export function typesOf(repo: Repo): RepoType[] {
   const special: SpecialType[] = specialTypes.filter((type: SpecialType): boolean => repo[type]);
   return [

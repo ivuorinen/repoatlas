@@ -53,25 +53,27 @@ function field(id: string): HTMLInputElement | HTMLSelectElement | HTMLTextAreaE
 function text(id: string, value: string): void {
   if ($(id).textContent !== value) $(id).textContent = value;
 }
-type EditableField =
-  | 'decision'
-  | 'priority'
-  | 'lifecycle'
-  | 'security'
-  | 'registry'
-  | 'packageName'
-  | 'dependents'
-  | 'internalUsers'
-  | 'registryDownloads'
-  | 'releaseDownloads'
-  | 'imageDownloads'
-  | 'openIssues'
-  | 'openPrs'
-  | 'lastPush'
-  | 'significantRelease'
-  | 'lifecycleNote'
-  | 'notes';
-const editable: readonly EditableField[] = [
+type EditableFields = readonly [
+  'decision',
+  'priority',
+  'lifecycle',
+  'security',
+  'registry',
+  'packageName',
+  'dependents',
+  'internalUsers',
+  'registryDownloads',
+  'releaseDownloads',
+  'imageDownloads',
+  'openIssues',
+  'openPrs',
+  'lastPush',
+  'significantRelease',
+  'lifecycleNote',
+  'notes',
+];
+type EditableField = EditableFields[number];
+const editable: EditableFields = [
   'decision',
   'priority',
   'lifecycle',
