@@ -1,0 +1,37 @@
+# What a commit has to pass, run by prek: https://prek.j178.dev
+#
+# Every hook calls a task or a script that also works without prek, with the tools that mise.toml and package.json pin.
+# CI runs the same checks through `npm run check` and `mise run lint`, so a skipped hook does not help.
+# Install the Git hook with: prek install --hook-command 'mise exec -- prek'
+
+[[repos]]
+repo = "local"
+
+# Fixes the files in place. A commit whose files it had to change stops, so that the fix can be staged.
+[[repos.hooks]]
+id = "lint-fix"
+name = "mise run lint-fix"
+language = "system"
+entry = "mise run lint-fix"
+pass_filenames = false
+always_run = true
+priority = 0
+
+# These two only read, so they run at the same time, after the files have their final form.
+[[repos.hooks]]
+id = "types"
+name = "npm run types"
+language = "system"
+entry = "npm run types"
+pass_filenames = false
+always_run = true
+priority = 1
+
+[[repos.hooks]]
+id = "build"
+name = "dist/index.html is up to date"
+language = "system"
+entry = "node scripts/build.ts --check"
+pass_filenames = false
+always_run = true
+priority = 1

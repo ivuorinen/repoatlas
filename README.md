@@ -108,7 +108,7 @@ npm run check
 
 Edit files in src, run `npm run format` and the build, and commit the generated dist/index.html as well. The check verifies the format, the types, that the generated file matches its source, and runs the tests. GitHub Actions runs the check and `mise run lint` on pushes to main and pull requests.
 
-With [mise](https://mise.jdx.dev), `mise install` installs Node.js and the linters that `mise.toml` names, and `mise run lint` checks the documentation and the CI workflow.
+With [mise](https://mise.jdx.dev), `mise install` installs Node.js and the linters that `mise.toml` names, and `mise run lint` checks the documentation and the CI workflow. `mise run lint-fix` formats all files and applies the safe fixes. To run it with the type check before every commit, install the Git hook: `prek install --hook-command 'mise exec -- prek'`.
 
 Keep user interface text and documentation in English unless a translation is explicitly requested.
 

@@ -7,11 +7,11 @@ This file provides guidance to AI coding agents, including Claude Code (claude.a
 Node.js 24 or newer (CI runs 24 and 26), which runs the TypeScript sources directly. All packages are development tools; there are no production dependencies.
 
 ```sh
-mise install                                 # install Node.js, rumdl and arbitre (mise.toml); optional
+mise install                                 # install Node.js, rumdl, arbitre and prek (mise.toml); optional
 npm ci --ignore-scripts                      # install the development tools; none of them needs its install script
 npm run build                                # regenerate dist/index.html from src/
 npm run types                                # generate the GraphQL types and type-check
-npm run format                               # format with Biome and apply its safe fixes
+npm run format                               # format with Biome and apply its safe fixes; fails when a finding is left
 npm run lint                                 # check the format and the rules of Biome
 npm run check                                # lint, types, then fail if dist/index.html is stale, then all tests (what CI runs)
 npm test                                     # all tests (node --test)
@@ -19,7 +19,11 @@ node --test test/core.test.ts                # one test file
 node --test --test-name-pattern="paginates"  # tests whose name matches
 ```
 
-`mise run lint` checks the tracked Markdown files with rumdl and the CI workflow with arbitre. CI runs it, too. Biome checks and formats TypeScript, CSS, HTML and JSON; `biome.jsonc` says why a rule is off. Turn a finding off there or with a `biome-ignore` comment only with a reason. After changing a version in `mise.toml`, run `mise lock` and commit `mise.lock`, too; `mise lock --bump node` moves Node.js to its newest releases.
+`mise run lint` checks the tracked Markdown files with rumdl and the CI workflow with arbitre. CI runs it, too. `mise run lint-fix` runs both and `npm run format` with their safe fixes, and fails when something is left to fix by hand.
+
+`prek.toml` lists what a commit has to pass: `mise run lint-fix`, `npm run types` and a current `dist/index.html`. Install the hook once per clone with `prek install --hook-command 'mise exec -- prek'`, because `npm ci --ignore-scripts` installs none. A commit whose files were fixed stops, so that you can stage the fix. CI does not run prek: it runs the same checks itself.
+
+Biome checks and formats TypeScript, CSS, HTML and JSON; `biome.jsonc` says why a rule is off. Turn a finding off there or with a `biome-ignore` comment only with a reason. After changing a version in `mise.toml`, run `mise lock` and commit `mise.lock`, too; `mise lock --bump node` moves Node.js to its newest releases.
 
 ## Generated output is committed
 
