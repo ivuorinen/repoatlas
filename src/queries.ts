@@ -1,3 +1,4 @@
+// biome-ignore-all lint/plugin: gql.tada derives the type of each document from its text. Written by hand it would repeat the query.
 import type { initGraphQLTada, ResultOf } from 'gql.tada';
 import type { introspection } from './graphql-env.d.ts';
 
@@ -9,7 +10,8 @@ type Tada = ReturnType<
   }>
 >;
 // Types only: at run time a document is its query string, so gql.tada never ships.
-const graphql = ((source: string, fragments: string[] = []) => [source, ...fragments].join('\n')) as unknown as Tada;
+const graphql: Tada = ((source: string, fragments: string[] = []): string =>
+  [source, ...fragments].join('\n')) as unknown as Tada;
 
 // No defaultBranchRef here: it needs Contents, and it adds about 2 s to a page of 100 repositories.
 const meta = graphql(`fragment Meta on Repository {
@@ -68,3 +70,9 @@ export const pullsOpened = graphql(
   `query PullsOpened($owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) { fullDatabaseId page: pullRequests(first: 100, after: $after, orderBy: { field: CREATED_AT, direction: DESC }) { ${dated} } } }`,
 );
 export type Metrics = ResultOf<typeof metrics>;
+// The answer of one alias of the metrics query.
+export type Group<Key extends keyof Metrics> = NonNullable<Metrics[Key]>;
+export type Owned = ResultOf<typeof owned>;
+export type Lookup = ResultOf<typeof lookup>;
+export type Viewer = ResultOf<typeof viewer>;
+export type Opened = ResultOf<typeof issuesOpened> | ResultOf<typeof pullsOpened>;

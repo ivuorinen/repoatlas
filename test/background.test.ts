@@ -1,30 +1,46 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createBackground, type Answer, type Request } from '../src/background.ts';
-import type { Progress } from '../src/github.ts';
+import { createBackground, type Answer, type Background, type Request } from '../src/background.ts';
+import type { Progress, SyncResult } from '../src/github.ts';
+import type { RefreshAllResult } from '../src/jobs.ts';
 
+// The parts of the browser's Worker that the page uses, and what a test can make it do.
+interface FakeWorker {
+  terminated: boolean;
+  onerror: ((event: object) => void) | null;
+  onmessage: ((event: object) => void) | null;
+  postMessage(request: Request, ports: [MessagePort]): void;
+  terminate(): void;
+  fail(message?: string): void;
+  report(data: Progress): void;
+}
+interface Setup extends Background {
+  workers: FakeWorker[];
+  lost: string[];
+  reports: Progress[];
+}
 // Stands in for the browser's Worker. `reply` gets each request with the port for its answer.
-function setup(reply: (request: Request, answer: (value: Answer) => void) => void) {
-  const workers: { terminated: boolean; fail: (message?: string) => void; report: (progress: Progress) => void }[] = [];
+function setup(reply: (request: Request, answer: (value: Answer) => void) => void): Setup {
+  const workers: FakeWorker[] = [];
   const lost: string[] = [];
   const reports: Progress[] = [];
-  const start = () => {
-    const worker = {
+  const start = (): Worker => {
+    const worker: FakeWorker = {
       terminated: false,
-      onerror: null as ((event: object) => void) | null,
-      onmessage: null as ((event: object) => void) | null,
-      postMessage(request: Request, [port]: [MessagePort]) {
-        reply(request, value => {
+      onerror: null,
+      onmessage: null,
+      postMessage(request: Request, [port]: [MessagePort]): void {
+        reply(request, (value: Answer): void => {
           port.postMessage(value);
         });
       },
-      terminate() {
+      terminate(): void {
         worker.terminated = true;
       },
-      fail(message?: string) {
-        worker.onerror!({ message, preventDefault() {} });
+      fail(message?: string): void {
+        worker.onerror!({ message, preventDefault(): void {} });
       },
-      report(data: Progress) {
+      report(data: Progress): void {
         worker.onmessage!({ data });
       },
     };
@@ -34,8 +50,8 @@ function setup(reply: (request: Request, answer: (value: Answer) => void) => voi
   return {
     ...createBackground(
       start,
-      reason => lost.push(reason),
-      progress => reports.push(progress),
+      (reason: string): number => lost.push(reason),
+      (progress: Progress): number => reports.push(progress),
     ),
     workers,
     lost,
@@ -43,13 +59,13 @@ function setup(reply: (request: Request, answer: (value: Answer) => void) => voi
   };
 }
 
-test('a call starts the worker once, passes its arguments and returns the answer that belongs to it', async () => {
+test('a call starts the worker once, passes its arguments and returns the answer that belongs to it', async (): Promise<void> => {
   const seen: Request[] = [];
-  const { call, stop, workers } = setup((request, answer) => {
+  const { call, stop, workers }: Setup = setup((request: Request, answer: (value: Answer) => void): void => {
     seen.push(request);
     // The first call is answered last.
     setTimeout(
-      () => answer({ value: request.name === 'connect' ? 'example' : { ok: true, warnings: [] } }),
+      (): void => answer({ value: request.name === 'connect' ? 'example' : { ok: true, warnings: [] } }),
       request.name === 'connect' ? 20 : 0,
     );
   });
@@ -66,14 +82,16 @@ test('a call starts the worker once, passes its arguments and returns the answer
   stop('Done.');
 });
 
-test('an error in the worker becomes an error of the call', async () => {
-  const { call, lost } = setup((_request, answer) => answer({ error: 'The GitHub token is invalid.' }));
+test('an error in the worker becomes an error of the call', async (): Promise<void> => {
+  const { call, lost }: Setup = setup((_request: Request, answer: (value: Answer) => void): void =>
+    answer({ error: 'The GitHub token is invalid.' }),
+  );
   await assert.rejects(call('sync'), { message: 'The GitHub token is invalid.' });
   assert.deepEqual(lost, []);
 });
 
-test('reports reach the page while a call is open and do not answer it', async () => {
-  const { call, workers, reports } = setup((_request, answer) => {
+test('reports reach the page while a call is open and do not answer it', async (): Promise<void> => {
+  const { call, workers, reports }: Setup = setup((_request: Request, answer: (value: Answer) => void): void => {
     workers[0]!.report({ step: 'Reading metrics', done: 1, total: 2 });
     answer({ value: 'done' });
   });
@@ -81,11 +99,11 @@ test('reports reach the page while a call is open and do not answer it', async (
   assert.deepEqual(reports, [{ step: 'Reading metrics', done: 1, total: 2 }]);
 });
 
-test('stopping ends open calls, and the next call starts a new worker', async () => {
-  const { call, stop, workers, lost } = setup((request, answer) => {
+test('stopping ends open calls, and the next call starts a new worker', async (): Promise<void> => {
+  const { call, stop, workers, lost }: Setup = setup((request: Request, answer: (value: Answer) => void): void => {
     if (request.name === 'refresh') answer({ value: { ok: true, warnings: [] } });
   });
-  const open = [call('sync'), call('refreshAll')];
+  const open: (Promise<SyncResult> | Promise<RefreshAllResult>)[] = [call('sync'), call('refreshAll')];
   stop('The GitHub connection was closed.');
   for (const waiting of open) await assert.rejects(waiting, { message: 'The GitHub connection was closed.' });
   assert.deepEqual([workers[0]!.terminated, lost], [true, []]);
@@ -93,35 +111,35 @@ test('stopping ends open calls, and the next call starts a new worker', async ()
   assert.deepEqual([workers.length, workers[1]!.terminated], [2, false]);
 });
 
-test('a worker that crashes or is blocked ends open calls and reports the lost connection', async () => {
-  const { call, workers, lost } = setup(() => {});
-  const crashed = call('sync');
+test('a worker that crashes or is blocked ends open calls and reports the lost connection', async (): Promise<void> => {
+  const { call, workers, lost }: Setup = setup((): void => {});
+  const crashed: Promise<SyncResult> = call('sync');
   workers[0]!.fail('out of memory');
   await assert.rejects(crashed, /stopped the background worker \(out of memory\)/);
   // A blocked worker sends an event without a message.
-  const blocked = call('sync');
+  const blocked: Promise<SyncResult> = call('sync');
   workers[1]!.fail();
   await assert.rejects(blocked, /stopped the background worker\. /);
   assert.equal(lost.length, 2);
   assert.deepEqual(
-    workers.map(worker => worker.terminated),
+    workers.map((worker: FakeWorker): boolean => worker.terminated),
     [true, true],
   );
 });
 
-test('a worker that cannot be created fails the call', async () => {
-  const { call } = createBackground(
-    () => {
+test('a worker that cannot be created fails the call', async (): Promise<void> => {
+  const { call }: Background = createBackground(
+    (): never => {
       throw Error('Workers are not allowed.');
     },
-    () => assert.fail('There was no connection to lose.'),
-    () => {},
+    (): never => assert.fail('There was no connection to lose.'),
+    (): void => {},
   );
   await assert.rejects(call('sync'), /Workers are not allowed/);
 });
 
 // Never called: the compiler must know every job, its arguments and its answer.
-export const refused = async ({ call }: ReturnType<typeof createBackground>) => {
+export const refused = async ({ call }: ReturnType<typeof createBackground>): Promise<number> => {
   // @ts-expect-error
   call('refresh', 5);
   // @ts-expect-error

@@ -2,14 +2,14 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
-import { build, type BuildOptions } from 'esbuild';
+import { build, type BuildOptions, type OutputFile } from 'esbuild';
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const read = (path: string) => readFile(resolve(root, path), 'utf8');
+const root: string = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const read = (path: string): Promise<string> => readFile(resolve(root, path), 'utf8');
 
 // absWorkingDir keeps the output independent of where the build is started; --check compares bytes.
-async function bundle(entry: string, options: BuildOptions) {
-  const { outputFiles } = await build({
+async function bundle(entry: string, options: BuildOptions): Promise<string> {
+  const { outputFiles }: { outputFiles: OutputFile[] } = await build({
     ...options,
     absWorkingDir: root,
     entryPoints: [entry],
@@ -20,16 +20,16 @@ async function bundle(entry: string, options: BuildOptions) {
   });
   return outputFiles[0]!.text;
 }
-const [template, style, worker] = await Promise.all([
+const [template, style, worker]: [string, string, string] = await Promise.all([
   read('src/index.html'),
   read('src/styles.css'),
   bundle('src/worker.ts', { format: 'iife' }),
 ]);
 // The page starts the worker from this text, so that everything stays in one file.
-const script = await bundle('src/app.ts', { format: 'esm', define: { WORKER_SOURCE: JSON.stringify(worker) } });
+const script: string = await bundle('src/app.ts', { format: 'esm', define: { WORKER_SOURCE: JSON.stringify(worker) } });
 if (/<\/script/i.test(script) || /<\/style/i.test(style)) throw Error('Unsafe inline asset delimiter.');
-const hash = (value: string) => 'sha256-' + createHash('sha256').update(value, 'utf8').digest('base64');
-const policy = [
+const hash = (value: string): string => 'sha256-' + createHash('sha256').update(value, 'utf8').digest('base64');
+const policy: string = [
   "default-src 'none'",
   "script-src '" + hash(script) + "'",
   "style-src '" + hash(style) + "'",
@@ -46,11 +46,11 @@ for (const marker of ['{{CSP}}', '/*{{STYLE}}*/', '/*{{SCRIPT}}*/']) {
   if (template.split(marker).length !== 2) throw Error('Expected exactly one ' + marker);
 }
 // The formatter puts space around the two comments. It has to go, because the hashes cover everything inside the elements.
-const output = template
-  .replace('{{CSP}}', () => policy)
-  .replace(/\s*\/\*\{\{STYLE\}\}\*\/\s*/, () => style)
-  .replace(/\s*\/\*\{\{SCRIPT\}\}\*\/\s*/, () => script);
-const target = resolve(root, 'dist/index.html');
+const output: string = template
+  .replace('{{CSP}}', (): string => policy)
+  .replace(/\s*\/\*\{\{STYLE\}\}\*\/\s*/, (): string => style)
+  .replace(/\s*\/\*\{\{SCRIPT\}\}\*\/\s*/, (): string => script);
+const target: string = resolve(root, 'dist/index.html');
 if (process.argv.includes('--check')) {
   if ((await readFile(target, 'utf8')) !== output) {
     console.error('dist/index.html is out of date. Run npm run build.');
