@@ -23,6 +23,8 @@ node --test --test-name-pattern="paginates"  # tests whose name matches
 
 `prek.toml` lists what a commit has to pass: `mise run lint-fix`, `npm run types` and a current `dist/index.html`. Install the hook once per clone with `prek install --hook-command 'mise exec -- prek'`, because `npm ci --ignore-scripts` installs none. A commit whose files were fixed stops, so that you can stage the fix. CI does not run prek: it runs the same checks itself.
 
+Every variable, parameter, result and field has a written type; `types.grit` is the Biome plugin that refuses one without. A variable that holds a function needs none, because the function has its own. Give a long object type a name, and use the name that exists. Only `src/queries.ts` is exempt, because `gql.tada` derives its types from the queries. `test/types.test.ts` lists what the plugin refuses.
+
 Biome checks and formats TypeScript, CSS, HTML and JSON; `biome.jsonc` says why a rule is off. Turn a finding off there or with a `biome-ignore` comment only with a reason. After changing a version in `mise.toml`, run `mise lock` and commit `mise.lock`, too; `mise lock --bump node` moves Node.js to its newest releases.
 
 ## Generated output is committed
