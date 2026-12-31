@@ -1,10 +1,15 @@
-// The values a field can have, in the order the page shows them. The type of a field comes from its list: a value that is
-// only in the type would compile, and normalizeRepo would then drop it from everything that is saved.
+import type { components } from '@octokit/openapi-types';
+import type { JsonObject, JsonPrimitive, JsonValue } from 'type-fest';
+import type { Failed, Result } from './result.ts';
+
+// The values a field can have, in the order the page shows them. The type of a field comes from its list. A value
+// that is only in the type would compile, and normalizeRepo would then drop it from everything that is saved.
 type Decisions = readonly ['KEEP', 'MAINTAIN', 'FOCUS', 'ARCHIVE'];
 type Lifecycles = readonly ['active', 'maintenance', 'legacy', 'archive-review', 'archived'];
 type SecurityStates = readonly ['unknown', 'good', 'attention', 'blocked'];
 type Registries = readonly ['none', 'npm', 'packagist'];
 type CiStates = readonly ['unknown', 'passing', 'failing', 'none'];
+type Visibilities = readonly ['public', 'private', 'internal'];
 export type Decision = Decisions[number];
 export type DecisionSource = 'automatic' | 'manual';
 export type Lifecycle = Lifecycles[number];
@@ -12,61 +17,34 @@ export type Security = SecurityStates[number];
 export type Registry = Registries[number];
 export type PackageRegistry = Exclude<Registry, 'none'>;
 export type CiStatus = CiStates[number];
-export type Visibility = 'public' | 'private' | 'internal';
-// What the usage rules compare, what a decision remembers, and every field that holds a number.
+export type Visibility = Visibilities[number];
+// What the usage rules compare, and what a decision remembers.
 type UsageFields = readonly ['registryDownloads', 'dependents', 'internalUsers'];
 type BasisNumbers = readonly [...UsageFields, 'openIssues', 'openPrs', 'severeAlerts', 'botPrs'];
-type NumericFields = readonly [
-  'dependents',
-  'internalUsers',
-  'registryDownloads',
-  'releaseDownloads',
-  'openIssues',
-  'openPrs',
-  'dependabotOpen',
-  'severeAlerts',
-  'stars',
-  'forks',
-  'watchers',
-  'registryDependents',
-  'internalIssues',
-  'internalPrs',
-  'botIssues',
-  'botPrs',
-  'commitsSinceRelease',
-  'imageDownloads',
-];
 export type UsageField = UsageFields[number];
 export type BasisNumber = BasisNumbers[number];
-export type NumericField = NumericFields[number];
+export type NumericField =
+  | BasisNumber
+  | 'releaseDownloads'
+  | 'dependabotOpen'
+  | 'stars'
+  | 'forks'
+  | 'watchers'
+  | 'registryDependents'
+  | 'internalIssues'
+  | 'internalPrs'
+  | 'botIssues'
+  | 'commitsSinceRelease'
+  | 'imageDownloads';
 
 export const decisions: Decisions = ['KEEP', 'MAINTAIN', 'FOCUS', 'ARCHIVE'];
 export const lifecycles: Lifecycles = ['active', 'maintenance', 'legacy', 'archive-review', 'archived'];
 export const securityStates: SecurityStates = ['unknown', 'good', 'attention', 'blocked'];
 export const registries: Registries = ['none', 'npm', 'packagist'];
 export const ciStates: CiStates = ['unknown', 'passing', 'failing', 'none'];
-export const numericFields: NumericFields = [
-  'dependents',
-  'internalUsers',
-  'registryDownloads',
-  'releaseDownloads',
-  'openIssues',
-  'openPrs',
-  'dependabotOpen',
-  'severeAlerts',
-  'stars',
-  'forks',
-  'watchers',
-  'registryDependents',
-  'internalIssues',
-  'internalPrs',
-  'botIssues',
-  'botPrs',
-  'commitsSinceRelease',
-  'imageDownloads',
-];
+export const visibilities: Visibilities = ['public', 'private', 'internal'];
 
-export interface Limits {
+export type Limits = {
   readonly backlog: number;
   readonly staleDays: number;
   readonly unusedDays: number;
@@ -87,7 +65,7 @@ export interface Limits {
   readonly listItems: number;
   readonly chartWeeks: number;
   readonly notices: number;
-}
+};
 // Every number in the rules. src/help.ts explains the rules with the same ones, so its text and the code cannot differ.
 export const limits: Limits = {
   backlog: 10, // Open external issues and PRs that need focus.
@@ -114,26 +92,26 @@ export const limits: Limits = {
   notices: 100, // Kept in the list of notifications.
 };
 
-export interface Slug {
+export type Slug = {
   owner: string;
   name: string;
-}
+};
 // A published GitHub release and the downloads of its files.
-export interface Release {
+export type Release = {
   tag: string;
   date: string;
   prerelease: boolean;
   downloads: number;
-}
-export interface DecisionEntry {
+};
+export type DecisionEntry = {
   decision: Decision;
   source: DecisionSource;
   reason: string;
   at: string;
-}
+};
 
 // The recorded state a decision was made against. null means the signal was not known then.
-export interface DecisionBasis extends Record<BasisNumber, number | null> {
+export type DecisionBasis = Record<BasisNumber, number | null> & {
   at: string;
   archived: boolean;
   security: Security;
@@ -144,7 +122,7 @@ export interface DecisionBasis extends Record<BasisNumber, number | null> {
   upkeepAt: string;
   starred: boolean | null;
   packageDeprecated: boolean | null;
-}
+};
 
 // Everything stored about one repository. null and '' mean "not read yet", never zero or false.
 export interface Repo extends Slug, Record<NumericField, number | null> {
@@ -200,15 +178,46 @@ export interface Recommendation {
   decision: Decision;
   reason: string;
 }
-// Known field names with unchecked values: what storage, imports and API data may contain. `private` is from older data.
-type Unchecked<T> = { readonly [K in keyof T]?: unknown };
+// The field names of a type, with values that are not checked yet: what storage, a file or an answer may contain.
+export type Unchecked<Type> = { readonly [Key in keyof Type]?: JsonValue };
+// `private` is from older data.
 export type RepoInput = Unchecked<Repo & { private: boolean }>;
 type NoteField = 'notes' | 'lifecycleNote';
 // For a field, the old text and the new one.
 type Translations = Partial<Record<NoteField, Record<string, string>>>;
 
-export function parseRepo(input: unknown): Slug | null {
-  let value: string = String(input ?? '').trim();
+// The checks that turn a JSON value into something known.
+export const isList = (value: JsonValue | undefined): value is readonly JsonValue[] => Array.isArray(value);
+export const isObject = (value: JsonValue | undefined): value is JsonObject =>
+  typeof value === 'object' && value !== null && !isList(value);
+// The texts in a list. Anything else in it counts as not there.
+export const textsOf = (value: JsonValue | undefined): string[] =>
+  list(value).flatMap((item: JsonValue): string | never[] => (typeof item === 'string' ? item : []));
+// A list of objects, or null for anything else.
+export function objectsOf(value: JsonValue | undefined): readonly JsonObject[] | null {
+  const items: readonly JsonValue[] | null = isList(value) ? value : null;
+  return items?.every(isObject) ? items : null;
+}
+export const oneOf = <Value extends JsonPrimitive>(
+  values: readonly Value[],
+  value: JsonValue | undefined,
+): Value | undefined => values.find((item: Value): boolean => item === value);
+const list = (value: JsonValue | undefined): readonly JsonValue[] => (isList(value) ? value : []);
+// A text of at most `max` characters, or '' for anything else.
+export const textOf = (value: JsonValue | undefined, max: number = 500): string =>
+  typeof value === 'string' ? value.slice(0, max) : '';
+const flag = (value: JsonValue | undefined): boolean | null => (typeof value === 'boolean' ? value : null);
+const invalid = (message: string): Failed => ({ ok: false, failure: { kind: 'invalid', message } });
+export function parseJson(content: string): Result<JsonValue> {
+  try {
+    return { ok: true, value: JSON.parse(content) };
+  } catch {
+    return invalid('This is not valid JSON.');
+  }
+}
+
+export function parseRepo(input: string): Slug | null {
+  let value: string = input.trim();
   if (/^https?:\/\//i.test(value)) {
     if (!/^https?:\/\/(?:www\.)?github\.com\//i.test(value)) return null;
     value = value.replace(/^https?:\/\/(?:www\.)?github\.com\//i, '');
@@ -217,9 +226,9 @@ export function parseRepo(input: unknown): Slug | null {
     .replace(/[?#].*$/, '')
     .replace(/\/$/, '')
     .replace(/\.git$/i, '');
-  const match: RegExpExecArray | null = /^([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)\/([a-z0-9_.-]{1,100})$/i.exec(value);
-  if (!match || match[2] === '.' || match[2] === '..') return null;
-  return { owner: match[1]!, name: match[2]! };
+  const [, owner, name]: readonly string[] =
+    /^([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)\/([a-z0-9_.-]{1,100})$/i.exec(value) ?? [];
+  return !owner || !name || name === '.' || name === '..' ? null : { owner, name };
 }
 
 // A GitHub user or organization: `name`, `@name` or the address of the profile.
@@ -237,7 +246,7 @@ export function repoKey(repo: Slug): string {
   return (repo.owner + '/' + repo.name).toLowerCase();
 }
 
-export function cleanNumber(value: unknown): number | null {
+export function cleanNumber(value: JsonValue | undefined): number | null {
   if (value === '' || value == null || typeof value === 'boolean') return null;
   const number: number = Number(value);
   return Number.isSafeInteger(number) && number >= 0 ? number : null;
@@ -255,24 +264,29 @@ const basisNumbers: BasisNumbers = [
 
 // Fields a basis lacks (decisions recorded before a signal existed) stay unknown, never false or 0,
 // so a major-change rule only ever compares against a value that was actually recorded.
-function normalizeBasis(value: Unchecked<DecisionBasis> | null | undefined): DecisionBasis | null {
-  if (!value || typeof value !== 'object' || !Number.isFinite(Date.parse(value.at as string))) return null;
-  const text = (key: keyof DecisionBasis): string => (typeof value[key] === 'string' ? value[key].slice(0, 40) : '');
-  const basis: DecisionBasis = {
-    at: String(value.at).slice(0, 40),
+function normalizeBasis(value: Unchecked<DecisionBasis>): DecisionBasis | null {
+  const at: string = textOf(value.at, 40);
+  if (!Number.isFinite(Date.parse(at))) return null;
+  return {
+    at,
     archived: value.archived === true,
-    security: (securityStates as readonly unknown[]).includes(value.security) ? value.security : 'unknown',
-    lifecycle: (lifecycles as readonly unknown[]).includes(value.lifecycle) ? value.lifecycle : 'active',
-    lastPush: text('lastPush'),
-    lastCommit: text('lastCommit'),
-    lastChange: text('lastChange'),
+    security: oneOf(securityStates, value.security) ?? 'unknown',
+    lifecycle: oneOf(lifecycles, value.lifecycle) ?? 'active',
+    lastPush: textOf(value.lastPush, 40),
+    lastCommit: textOf(value.lastCommit, 40),
+    lastChange: textOf(value.lastChange, 40),
     // When dates were filled in after the decision; they describe that moment, not `at`.
-    upkeepAt: text('upkeepAt'),
-    starred: typeof value.starred === 'boolean' ? value.starred : null,
-    packageDeprecated: typeof value.packageDeprecated === 'boolean' ? value.packageDeprecated : null,
-  } as DecisionBasis;
-  for (const key of basisNumbers) basis[key] = cleanNumber(value[key]);
-  return basis;
+    upkeepAt: textOf(value.upkeepAt, 40),
+    starred: flag(value.starred),
+    packageDeprecated: flag(value.packageDeprecated),
+    registryDownloads: cleanNumber(value.registryDownloads),
+    dependents: cleanNumber(value.dependents),
+    internalUsers: cleanNumber(value.internalUsers),
+    openIssues: cleanNumber(value.openIssues),
+    openPrs: cleanNumber(value.openPrs),
+    severeAlerts: cleanNumber(value.severeAlerts),
+    botPrs: cleanNumber(value.botPrs),
+  };
 }
 
 export function decisionSnapshot(
@@ -347,12 +361,12 @@ function majorChange(repo: Repo, basis: DecisionBasis, now: number, context?: Po
     return 'Archive status changed.';
   if (
     (repo.security === 'blocked' && basis.security !== 'blocked') ||
-    ((repo.severeAlerts ?? 0) > 0 && !(basis.severeAlerts! > 0))
+    ((repo.severeAlerts ?? 0) > 0 && !((basis.severeAlerts ?? 0) > 0))
   )
     return 'A blocked security state or high/critical alert appeared.';
   if (
     (basis.security === 'blocked' && repo.security === 'good') ||
-    (basis.severeAlerts! > 0 && repo.severeAlerts === 0)
+    ((basis.severeAlerts ?? 0) > 0 && repo.severeAlerts === 0)
   )
     return 'A previously blocking security signal was resolved.';
   const oldBacklog: number | null =
@@ -380,20 +394,23 @@ function majorChange(repo: Repo, basis: DecisionBasis, now: number, context?: Po
   const usage: UsageFields = ['registryDownloads', 'dependents', 'internalUsers'];
   const dropped: boolean = usage.some(
     (key: UsageField): boolean =>
-      basis[key]! >= limits.usageBeforeDrop[key] &&
+      basis[key] != null &&
+      basis[key] >= limits.usageBeforeDrop[key] &&
       repo[key] != null &&
-      repo[key] * 100 <= basis[key]! * (100 - limits.usageDropPercent),
+      repo[key] * 100 <= basis[key] * (100 - limits.usageDropPercent),
   );
   if (dropped && ageAtLeast(activityDate(repo), now, limits.staleDays))
     return 'Recorded usage fell at least ' + limits.usageDropPercent + '% and activity is stale.';
   const grew: boolean = usage.some(
     (key: UsageField): boolean =>
       basis[key] != null &&
-      repo[key]! >= limits.usageGrown[key] &&
-      repo[key]! >= Math.max(1, basis[key]) * limits.usageGrowth,
+      repo[key] != null &&
+      repo[key] >= limits.usageGrown[key] &&
+      repo[key] >= Math.max(1, basis[key]) * limits.usageGrowth,
   );
   if (grew) return 'Recorded usage grew at least ' + limits.usageGrowth + '-fold to a significant level.';
-  // A basis recorded before commit dates existed holds only lastPush; switching to commit dates is not "became inactive".
+  // A basis recorded before commit dates existed holds only lastPush; switching to commit dates is not "became
+  // inactive".
   const comparable: boolean = !!(basis.lastChange || basis.lastCommit) || !(repo.lastChange || repo.lastCommit);
   const recordedAt: number = Date.parse(basis.upkeepAt) || Date.parse(basis.at);
   if (
@@ -464,7 +481,8 @@ export function reconcileDecision(repo: Repo, now: number = Date.now(), context?
   ) {
     return recommend('Initial backlog metrics are now available. ');
   }
-  // Automatic decisions made before bots were counted separately may rest on inflated work counts or the old archive rule.
+  // Automatic decisions made before bots were counted separately may rest on inflated work counts or the old archive
+  // rule.
   if (repo.decisionSource === 'automatic' && repo.decisionBasis.botPrs == null && repo.botPrs != null) {
     return recommend('Recommendation inputs were updated. ');
   }
@@ -474,7 +492,9 @@ export function reconcileDecision(repo: Repo, now: number = Date.now(), context?
   const basis: DecisionBasis = { ...repo.decisionBasis };
   for (const key of basisNumbers) if (basis[key] == null && repo[key] != null) basis[key] = repo[key];
   for (const key of ['lastPush', 'lastCommit', 'lastChange'] as const) {
-    if (!basis[key] && repo[key]) Object.assign(basis, { [key]: repo[key], upkeepAt: new Date(now).toISOString() });
+    if (basis[key] || !repo[key]) continue;
+    basis[key] = repo[key];
+    basis.upkeepAt = new Date(now).toISOString();
   }
   if (basis.security === 'unknown' && repo.security !== 'unknown') basis.security = repo.security;
   if (basis.starred == null && context?.settled) basis.starred = starredState(repo, context);
@@ -483,108 +503,109 @@ export function reconcileDecision(repo: Repo, now: number = Date.now(), context?
   return { ...repo, decisionBasis: basis };
 }
 
-export function normalizeRepo(input: RepoInput): Repo {
-  if (!input || typeof input !== 'object') throw Error('Invalid repository.');
-  const slug: Slug | null = parseRepo(String(input.owner ?? '') + '/' + String(input.name ?? ''));
+// One entry of the history, or nothing when it does not say what was decided.
+function decisionEntry(value: JsonValue): DecisionEntry | never[] {
+  if (!isObject(value)) return [];
+  const entry: Unchecked<DecisionEntry> = value;
+  const decision: Decision | undefined = oneOf(decisions, entry.decision);
+  if (!decision) return [];
+  return {
+    decision,
+    source: entry.source === 'automatic' ? 'automatic' : 'manual',
+    reason: textOf(entry.reason),
+    at: textOf(entry.at, 40),
+  };
+}
+
+function release(value: JsonValue): Release | never[] {
+  if (!isObject(value)) return [];
+  const item: Unchecked<Release> = value;
+  const tag: string = textOf(item.tag, 100);
+  const date: string = textOf(item.date, 40);
+  if (!tag || !Number.isFinite(Date.parse(date))) return [];
+  return { tag, date, prerelease: item.prerelease === true, downloads: cleanNumber(item.downloads) ?? 0 };
+}
+
+// A repository from fields that are not checked yet: every change, answer and saved entry passes through here. What is
+// unknown or makes no sense gets its default, and fields that are not listed are dropped. Only owner and name have to
+// be right already.
+export function normalizeRepo(input: RepoInput & Slug): Repo {
+  const slug: Slug | null = parseRepo(input.owner + '/' + input.name);
   if (!slug) throw Error('Invalid GitHub identifier.');
-  const str = (key: keyof RepoInput, max: number = 500): string =>
-    typeof input[key] === 'string' ? input[key].slice(0, max) : '';
-  const githubId: number | null = cleanNumber(input.githubId);
-  const decision: unknown = (decisions as readonly unknown[]).includes(input.decision) ? input.decision : null;
+  const githubId: number | null = cleanNumber(input.githubId) || null;
+  const id: string = textOf(input.id, 100);
+  const decision: Decision | null = oneOf(decisions, input.decision) ?? null;
+  const syncOwner: string = textOf(input.syncOwner);
+  const parent: Slug | null = parseRepo(textOf(input.forkParent));
   const repo: Repo = {
     ...slug,
-    id: githubId
-      ? 'gh-' + githubId
-      : typeof input.id === 'string' && input.id.startsWith('demo-')
-        ? input.id.slice(0, 100)
-        : repoKey(slug),
-    githubId: githubId || null,
-    syncOwner:
-      typeof input.syncOwner === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i.test(input.syncOwner)
-        ? input.syncOwner.toLowerCase()
-        : '',
+    id: githubId ? 'gh-' + githubId : id.startsWith('demo-') ? id : repoKey(slug),
+    githubId,
+    syncOwner: parseUser(syncOwner) === syncOwner ? syncOwner.toLowerCase() : '',
     unavailable: input.unavailable === true,
     decision,
     decisionSource: decision ? (input.decisionSource === 'automatic' ? 'automatic' : 'manual') : '',
-    decisionReason: typeof input.decisionReason === 'string' ? input.decisionReason.slice(0, 500) : '',
-    decisionBasis: normalizeBasis(input.decisionBasis as Unchecked<DecisionBasis> | null | undefined),
-    decisionHistory: Array.isArray(input.decisionHistory)
-      ? input.decisionHistory
-          .filter((entry: DecisionEntry | null): boolean | null => entry && decisions.includes(entry.decision))
-          .slice(-10)
-          .map(
-            (entry: DecisionEntry): DecisionEntry => ({
-              decision: entry.decision,
-              source: entry.source === 'automatic' ? 'automatic' : 'manual',
-              reason: typeof entry.reason === 'string' ? entry.reason.slice(0, 500) : '',
-              at: typeof entry.at === 'string' ? entry.at.slice(0, 40) : '',
-            }),
-          )
-      : [],
-    priority: [1, 2, 3, 4, 5].includes(Number(input.priority)) ? Number(input.priority) : 3,
-    lifecycle: (lifecycles as readonly unknown[]).includes(input.lifecycle) ? input.lifecycle : 'active',
-    security: (securityStates as readonly unknown[]).includes(input.security) ? input.security : 'unknown',
-    registry: (registries as readonly unknown[]).includes(input.registry) ? input.registry : 'none',
+    decisionReason: textOf(input.decisionReason),
+    decisionBasis: isObject(input.decisionBasis) ? normalizeBasis(input.decisionBasis) : null,
+    decisionHistory: list(input.decisionHistory).flatMap(decisionEntry).slice(-limits.decisionHistory),
+    priority: oneOf([1, 2, 3, 4, 5], Number(input.priority)) ?? 3,
+    lifecycle: oneOf(lifecycles, input.lifecycle) ?? 'active',
+    security: oneOf(securityStates, input.security) ?? 'unknown',
+    registry: oneOf(registries, input.registry) ?? 'none',
     archived: input.archived === true,
     // Older data stored only `private`; it maps to visibility until the next refresh reads the real value.
-    visibility: (['public', 'private', 'internal'] as readonly unknown[]).includes(input.visibility)
-      ? input.visibility
-      : input.private === true
-        ? 'private'
-        : '',
+    visibility: oneOf(visibilities, input.visibility) ?? (input.private === true ? 'private' : ''),
     fork: input.fork === true,
     template: input.template === true,
     mirror: input.mirror === true,
-    ownerStarred: typeof input.ownerStarred === 'boolean' ? input.ownerStarred : null,
-    packageDeprecated: typeof input.packageDeprecated === 'boolean' ? input.packageDeprecated : null,
-    ciStatus: (ciStates as readonly unknown[]).includes(input.ciStatus) ? input.ciStatus : 'unknown',
-    topics: Array.isArray(input.topics)
-      ? input.topics
-          .filter((topic: unknown): topic is string => typeof topic === 'string')
-          .map((topic: string): string => topic.slice(0, 50))
-          .slice(0, 20)
-      : [],
-  } as Repo;
-  repo.releases = (Array.isArray(input.releases) ? (input.releases as (Unchecked<Release> | null)[]) : [])
-    .flatMap((item: Unchecked<Release> | null): Release | never[] => {
-      if (
-        typeof item?.tag !== 'string' ||
-        !item.tag ||
-        typeof item.date !== 'string' ||
-        !Number.isFinite(Date.parse(item.date))
-      )
-        return [];
-      return {
-        tag: item.tag.slice(0, 100),
-        date: item.date.slice(0, 40),
-        prerelease: item.prerelease === true,
-        downloads: cleanNumber(item.downloads) ?? 0,
-      };
-    })
-    .sort((a: Release, b: Release): number => Date.parse(b.date) - Date.parse(a.date))
-    .slice(0, 100);
-  const parent: Slug | null = parseRepo(str('forkParent'));
-  repo.forkParent = parent ? parent.owner + '/' + parent.name : '';
-  for (const key of numericFields) repo[key] = cleanNumber(input[key]);
-  for (const key of [
-    'packageName',
-    'lastPush',
-    'lastRelease',
-    'lastReleaseDate',
-    'significantRelease',
-    'lifecycleNote',
-    'language',
-    'description',
-    'refreshed',
-    'securityRefreshed',
-    'metricsAttemptedAt',
-    'packageDeprecationNote',
-  ] as const)
-    repo[key] = str(key);
-  for (const key of ['lastCommit', 'lastChange', 'ciRefreshed'] as const) repo[key] = str(key, 40);
-  repo.defaultBranch = str('defaultBranch', 255);
-  repo.license = str('license', 100);
-  repo.notes = str('notes', 20000);
+    ownerStarred: flag(input.ownerStarred),
+    packageDeprecated: flag(input.packageDeprecated),
+    ciStatus: oneOf(ciStates, input.ciStatus) ?? 'unknown',
+    topics: textsOf(input.topics)
+      .map((topic: string): string => topic.slice(0, 50))
+      .slice(0, 20),
+    releases: list(input.releases)
+      .flatMap(release)
+      .sort((a: Release, b: Release): number => Date.parse(b.date) - Date.parse(a.date))
+      .slice(0, 100),
+    forkParent: parent ? parent.owner + '/' + parent.name : '',
+    dependents: cleanNumber(input.dependents),
+    internalUsers: cleanNumber(input.internalUsers),
+    registryDownloads: cleanNumber(input.registryDownloads),
+    releaseDownloads: cleanNumber(input.releaseDownloads),
+    openIssues: cleanNumber(input.openIssues),
+    openPrs: cleanNumber(input.openPrs),
+    dependabotOpen: cleanNumber(input.dependabotOpen),
+    severeAlerts: cleanNumber(input.severeAlerts),
+    stars: cleanNumber(input.stars),
+    forks: cleanNumber(input.forks),
+    watchers: cleanNumber(input.watchers),
+    registryDependents: cleanNumber(input.registryDependents),
+    internalIssues: cleanNumber(input.internalIssues),
+    internalPrs: cleanNumber(input.internalPrs),
+    botIssues: cleanNumber(input.botIssues),
+    botPrs: cleanNumber(input.botPrs),
+    commitsSinceRelease: cleanNumber(input.commitsSinceRelease),
+    imageDownloads: cleanNumber(input.imageDownloads),
+    packageName: textOf(input.packageName),
+    lastPush: textOf(input.lastPush),
+    lastRelease: textOf(input.lastRelease),
+    lastReleaseDate: textOf(input.lastReleaseDate),
+    significantRelease: textOf(input.significantRelease),
+    lifecycleNote: textOf(input.lifecycleNote),
+    language: textOf(input.language),
+    description: textOf(input.description),
+    refreshed: textOf(input.refreshed),
+    securityRefreshed: textOf(input.securityRefreshed),
+    metricsAttemptedAt: textOf(input.metricsAttemptedAt),
+    packageDeprecationNote: textOf(input.packageDeprecationNote),
+    lastCommit: textOf(input.lastCommit, 40),
+    lastChange: textOf(input.lastChange, 40),
+    ciRefreshed: textOf(input.ciRefreshed, 40),
+    defaultBranch: textOf(input.defaultBranch, 255),
+    license: textOf(input.license, 100),
+    notes: textOf(input.notes, 20000),
+  };
   // Translate only unchanged built-in examples. Preserve user-edited notes.
   if (repo.owner === 'acme-labs') {
     const examples: Record<string, Translations> = {
@@ -615,23 +636,34 @@ export function normalizeRepo(input: RepoInput): Repo {
     };
     const translations: Translations | undefined = examples[repo.id + ':' + repo.name];
     for (const field of ['notes', 'lifecycleNote'] as const) {
-      if (translations?.[field] && Object.hasOwn(translations[field], repo[field]))
-        repo[field] = translations[field][repo[field]]!;
+      const [, translated]: readonly string[] =
+        Object.entries(translations?.[field] ?? {}).find(([old]: [string, string]): boolean => old === repo[field]) ??
+        [];
+      repo[field] = translated ?? repo[field];
     }
   }
   return repo;
 }
 
-// The entry an address, an open editor or a finished request refers to. An entry added by hand is known by its name until
-// the first sync gives it GitHub's id, so an id from before that moment is found by name.
+// One repository from a file, the database or an older version of the app.
+export function parseRepository(value: JsonValue): Result<Repo> {
+  if (!isObject(value)) return invalid('Invalid repository.');
+  const { owner = '', name = '' }: RepoInput = value;
+  const slug: Slug | null = parseRepo(owner + '/' + name);
+  return slug ? { ok: true, value: normalizeRepo({ ...value, ...slug }) } : invalid('Invalid GitHub identifier.');
+}
+
+// The entry an address, an open editor or a finished request refers to. An entry added by hand is known by its name
+// until the first sync gives it GitHub's id, so an id from before that moment is found by name.
 export function findRepo(repos: readonly Repo[], id: string): Repo | undefined {
   return (
     repos.find((repo: Repo): boolean => repo.id === id) ?? repos.find((repo: Repo): boolean => repoKey(repo) === id)
   );
 }
 
-// Adds metrics to the repository they were requested for. `read` is the entry as it was then. Meanwhile it may have been
-// removed or renamed, which drops the metrics, or connected to another package, which drops what was read about the old one.
+// Adds metrics to the repository they were requested for. `read` is the entry as it was then. Meanwhile it may have
+// been removed or renamed, which drops the metrics, or connected to another package, which drops what was read about
+// the old one.
 export function applyMetrics(repos: readonly Repo[], read: Repo, patch: Partial<Repo>): Repo[] {
   const current: Repo | undefined = findRepo(repos, read.id);
   if (!current || repoKey(current) !== repoKey(read)) return [...repos];
@@ -650,34 +682,40 @@ export function applyMetrics(repos: readonly Repo[], read: Repo, patch: Partial<
   );
 }
 
-// `next`, but with the object from `old` for every repository whose content is the same. The database returns new objects
-// on every read; after this, a different object means a real change.
-export function keepUnchanged(old: readonly Repo[], next: readonly Repo[]): Repo[] {
-  const known: Map<string, Repo> = new Map(old.map((repo: Repo): [string, Repo] => [repo.id, repo]));
-  return next.map((repo: Repo): Repo => {
-    const before: Repo | undefined = known.get(repo.id);
-    return before && JSON.stringify(before) === JSON.stringify(repo) ? before : repo;
-  });
-}
-
-// Two entries may share a name only while GitHub's ids tell them apart, as after a repository was deleted and recreated.
-export function assertUnique(repos: readonly Repo[]): void {
+// Two entries may share a name only while GitHub's ids tell them apart, as after a repository was deleted and
+// recreated.
+export function checkUnique(repos: Repo[]): Result<Repo[]> {
   const keys: Map<string, number | null> = new Map();
   for (const repo of repos) {
     const key: string = repoKey(repo);
     if (keys.has(key) && (!repo.githubId || !keys.get(key) || keys.get(key) === repo.githubId))
-      throw Error('Duplicate repository in portfolio: ' + key);
+      return invalid('Duplicate repository in portfolio: ' + key);
     keys.set(key, repo.githubId);
   }
   if (new Set(repos.map((repo: Repo): string => repo.id)).size !== repos.length)
-    throw Error('The portfolio contains duplicate identifiers.');
+    return invalid('The portfolio contains duplicate identifiers.');
+  return { ok: true, value: repos };
 }
 
-export function normalizePortfolio(items: unknown): Repo[] {
-  if (!Array.isArray(items)) throw Error('The JSON file is missing the repositories list.');
-  const repos: Repo[] = items.map(normalizeRepo);
-  assertUnique(repos);
-  return repos;
+export function parsePortfolio(items: JsonValue | undefined): Result<Repo[]> {
+  if (!isList(items)) return invalid('The JSON file is missing the repositories list.');
+  const repos: Repo[] = [];
+  for (const item of items) {
+    const repo: Result<Repo> = parseRepository(item);
+    if (!repo.ok) return repo;
+    repos.push(repo.value);
+  }
+  return checkUnique(repos);
+}
+
+// The text of an exported file. The first versions exported only the list.
+export function parseBackup(content: string): Result<Repo[]> {
+  const data: Result<JsonValue> = parseJson(content);
+  if (!data.ok) return data;
+  if (!isObject(data.value)) return parsePortfolio(data.value);
+  const { schemaVersion = null, repositories }: JsonObject = data.value;
+  if (schemaVersion !== null && schemaVersion !== 1) return invalid('Unknown data format.');
+  return parsePortfolio(repositories);
 }
 
 // Activity: the last human commit on the default branch. Before commits are read, the last push to any branch.
@@ -698,8 +736,9 @@ export function outsideStars(repo: Repo): number | null {
   return repo.ownerStarred ? repo.stars - 1 : repo.stars;
 }
 
-// The percentile (nearest rank) of outside stars across the active portfolio above which a repository is among the most-starred.
-// `settled`: every active repository's outside stars are known, so reading more of them cannot move the threshold.
+// The percentile (nearest rank) of outside stars across the active portfolio above which a repository is among the
+// most-starred. `settled`: every active repository's outside stars are known, so reading more of them cannot move the
+// threshold.
 export function portfolioContext(repos: readonly Repo[]): PortfolioContext {
   const active: Repo[] = repos.filter(
     (repo: Repo): boolean => !repo.id?.startsWith('demo-') && !repo.unavailable && !isArchived(repo),
@@ -708,11 +747,12 @@ export function portfolioContext(repos: readonly Repo[]): PortfolioContext {
     .map(outsideStars)
     .filter((value: number | null): value is number => value != null)
     .sort((a: number, b: number): number => a - b);
-  const percentile: number = values.length ? values[Math.ceil((limits.starPercentile * values.length) / 100) - 1]! : 0;
+  const percentile: number = values[Math.ceil((limits.starPercentile * values.length) / 100) - 1] ?? 0;
   return { starThreshold: Math.max(limits.minStars, percentile), settled: values.length === active.length };
 }
 
-// true or false when known. While the owner's star is unread, raw stars are an upper bound: below the threshold means not starred.
+// true or false when known. While the owner's star is unread, raw stars are an upper bound: below the threshold means
+// not starred.
 export function starredState(repo: Repo, context?: Pick<PortfolioContext, 'starThreshold'>): boolean | null {
   const threshold: number = context?.starThreshold ?? limits.minStars;
   const outside: number | null = outsideStars(repo);
@@ -754,7 +794,8 @@ export function backlog(repo: Repo): number {
 const internalWork = (repo: Repo): number => (repo.internalIssues ?? 0) + (repo.internalPrs ?? 0);
 const automatedWork = (repo: Repo): number => (repo.botIssues ?? 0) + (repo.botPrs ?? 0);
 
-// The kinds of repository there are. A plain repository is a source; the filter has no 'archived', because that is a view.
+// The kinds of repository there are. A plain repository is a source; the filter has no 'archived', because that is a
+// view.
 type SpecialTypes = readonly ['fork', 'template', 'mirror'];
 type RepoTypes = readonly ['public', 'private', 'internal', 'source', ...SpecialTypes, 'archived'];
 export type SpecialType = SpecialTypes[number];
@@ -779,8 +820,11 @@ export function typesOf(repo: Repo): RepoType[] {
   ];
 }
 
-export type View = 'overview' | 'maintenance' | 'archive' | 'archived' | 'unavailable';
-// Which lists a repository is on. It is on exactly one of overview, archived and unavailable. The other two are parts of the overview.
+type Views = readonly ['overview', 'maintenance', 'archive', 'archived', 'unavailable'];
+export type View = Views[number];
+export const views: Views = ['overview', 'maintenance', 'archive', 'archived', 'unavailable'];
+// Which lists a repository is on. It is on exactly one of overview, archived and unavailable. The other two are parts
+// of the overview.
 export function inView(repo: Repo, view: string, now: number = Date.now()): boolean {
   if (repo.unavailable || view === 'unavailable') return repo.unavailable && view === 'unavailable';
   if (isArchived(repo) || view === 'archived') return isArchived(repo) && view === 'archived';
@@ -888,7 +932,8 @@ export function figures(repos: readonly Repo[], view: string, now: number = Date
     value: sum('openIssues', 'openPrs'),
     note: sum('openIssues') + ' issues · ' + sum('openPrs') + ' PRs',
   };
-  // The same signals as in the rule that recommends ARCHIVE for what nobody uses. Without a registry, downloads do not count.
+  // The same signals as in the rule that recommends ARCHIVE for what nobody uses. Without a registry, downloads do not
+  // count.
   const usage: readonly NumericField[] = [
     'registryDownloads',
     'dependents',
@@ -1011,15 +1056,18 @@ export function figures(repos: readonly Repo[], view: string, now: number = Date
   ];
 }
 
-export function escapeHtml(value: unknown): string {
-  return String(value ?? '').replace(
-    /[&<>"']/g,
-    (char: string): string =>
-      (({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }) as Record<string, string>)[char]!,
-  );
+const entities: Readonly<Record<string, string>> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+export function escapeHtml(value: string | number | null | undefined): string {
+  return String(value ?? '').replace(/[&<>"']/g, (char: string): string => entities[char] ?? char);
 }
 
-// The parts of GitHub's GraphQL types these functions read. A deleted account is null.
+// The parts of GitHub's answers these functions read. A deleted account is null.
 export interface WorkItem {
   authorAssociation: string;
   author: { __typename: string; login: string } | null;
@@ -1034,12 +1082,10 @@ export interface ReleaseFile {
 export interface ReleaseFiles {
   releaseAssets: { nodes: readonly (ReleaseFile | null)[] | null };
 }
-export interface WorkflowRun {
-  workflow_id: number;
-  status: string | null;
-  conclusion: string | null;
-  event: string;
-}
+export type WorkflowRun = Pick<
+  components['schemas']['workflow-run'],
+  'workflow_id' | 'status' | 'conclusion' | 'event'
+>;
 
 const botName = (value: string | null | undefined): boolean => /\[bot\]$/i.test(value ?? '');
 
@@ -1077,12 +1123,13 @@ export interface OpenedWork {
 export interface DatedItem extends WorkItem {
   createdAt: string;
 }
-// `items` are the newest ones, newest first, and `all` tells whether there are no others. Counts the last full weeks from the
-// first item on, but no week that was not read completely.
+// `items` are the newest ones, newest first, and `all` tells whether there are no others. Counts the last full weeks
+// from the first item on, but no week that was not read completely.
 export function openedWeeks(items: readonly DatedItem[], all: boolean, now: number = Date.now()): OpenedWork {
   const end: number = monday(now);
   const start: number = end - limits.chartWeeks * week;
-  const oldest: number = items.length ? Date.parse(items.at(-1)!.createdAt) : end;
+  const last: DatedItem | undefined = items.at(-1);
+  const oldest: number = last ? Date.parse(last.createdAt) : end;
   const cut: boolean = !all && oldest >= start;
   const byWeek: Map<number, WorkItem[]> = new Map();
   for (const item of items) {
@@ -1098,7 +1145,8 @@ export function openedWeeks(items: readonly DatedItem[], all: boolean, now: numb
   return { weeks: some ? weeks : [], cut };
 }
 
-// GitHub lists commits newest first. GraphQL types a bot's commit account as a user, so only the [bot] suffix tells them apart.
+// GitHub lists commits newest first. GraphQL types a bot's commit account as a user, so only the [bot] suffix tells
+// them apart.
 export function commitDates(commits: readonly Commit[]): Pick<Repo, 'lastChange' | 'lastCommit'> {
   const human: Commit | undefined = commits.find(
     (commit: Commit): boolean => !botName(commit.author?.name) && !botName(commit.author?.user?.login),
@@ -1121,20 +1169,15 @@ export function ciSummary(runs: readonly WorkflowRun[]): CiStatus {
   const conclusions: (string | null)[] = [...latest.values()].map((run: WorkflowRun): string | null => run.conclusion);
   if (
     conclusions.some((conclusion: string | null): boolean =>
-      ['failure', 'timed_out', 'startup_failure'].includes(conclusion!),
+      ['failure', 'timed_out', 'startup_failure'].includes(conclusion ?? ''),
     )
   )
     return 'failing';
   return conclusions.includes('success') ? 'passing' : 'none';
 }
 
-export function repositoryMatches(value: unknown, repo: Slug): boolean {
-  const url: string =
-    typeof value === 'string'
-      ? value
-      : typeof (value as { url?: unknown } | null)?.url === 'string'
-        ? (value as { url: string }).url
-        : '';
+export function repositoryMatches(value: JsonValue | undefined, repo: Slug): boolean {
+  const url: string = textOf(isObject(value) ? value.url : value);
   const path: string = url
     .trim()
     .replace(/#.*$/, '')
@@ -1145,7 +1188,7 @@ export function repositoryMatches(value: unknown, repo: Slug): boolean {
   return !!slug && repoKey(slug) === repoKey(repo);
 }
 
-export function validPackageName(registry: string, name: unknown): name is string {
+export function validPackageName(registry: string, name: JsonValue | undefined): name is string {
   if (typeof name !== 'string') return false;
   if (registry === 'npm') return /^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/i.test(name);
   if (registry === 'packagist') return /^[a-z0-9]([_.-]?[a-z0-9]+)*\/[a-z0-9](([_.]|-{1,2})?[a-z0-9]+)*$/.test(name);

@@ -1,4 +1,3 @@
-// biome-ignore-all lint/plugin: gql.tada derives the type of each document from its text. Written by hand it would repeat the query.
 import type { initGraphQLTada, ResultOf } from 'gql.tada';
 import type { introspection } from './graphql-env.d.ts';
 
@@ -9,7 +8,10 @@ type Tada = ReturnType<
     scalars: { DateTime: string; URI: string; BigInt: string };
   }>
 >;
-// Types only: at run time a document is its query string, so gql.tada never ships.
+// Types only: at run time a document is its query string, so gql.tada never ships. This is the one claim that the
+// compiler cannot check.
+// biome-ignore-start lint/plugin: gql.tada reads the types from the text. Written by hand they would repeat it.
+// type-coverage:ignore-next-line
 const graphql: Tada = ((source: string, fragments: string[] = []): string =>
   [source, ...fragments].join('\n')) as unknown as Tada;
 
@@ -36,7 +38,8 @@ export const lookup = graphql(
   `query Lookup($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ...Meta } }`,
   [meta],
 );
-// Never read `stargazers` or `vulnerabilityAlerts` here: both return an empty list instead of an error without permission.
+// Never read `stargazers` or `vulnerabilityAlerts` here: both return an empty list instead of an error without
+// permission.
 export const metrics = graphql(
   `query Metrics($owner: String!, $name: String!, $detect: Boolean!) {
   meta: repository(owner: $owner, name: $name) { ...Meta stargazerCount viewerHasStarred watchers { totalCount } parent { nameWithOwner } }
@@ -69,6 +72,8 @@ export const issuesOpened = graphql(
 export const pullsOpened = graphql(
   `query PullsOpened($owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) { fullDatabaseId page: pullRequests(first: 100, after: $after, orderBy: { field: CREATED_AT, direction: DESC }) { ${dated} } } }`,
 );
+// biome-ignore-end lint/plugin: the types below are written.
+
 export type Metrics = ResultOf<typeof metrics>;
 // The answer of one alias of the metrics query.
 export type Group<Key extends keyof Metrics> = NonNullable<Metrics[Key]>;

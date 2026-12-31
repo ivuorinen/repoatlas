@@ -9,7 +9,7 @@ const read = (path: string): Promise<string> => readFile(resolve(root, path), 'u
 
 // absWorkingDir keeps the output independent of where the build is started; --check compares bytes.
 async function bundle(entry: string, options: BuildOptions): Promise<string> {
-  const { outputFiles }: { outputFiles: OutputFile[] } = await build({
+  const { outputFiles: [file] = [] }: { outputFiles?: OutputFile[] } = await build({
     ...options,
     absWorkingDir: root,
     entryPoints: [entry],
@@ -18,7 +18,8 @@ async function bundle(entry: string, options: BuildOptions): Promise<string> {
     charset: 'utf8',
     write: false,
   });
-  return outputFiles[0]!.text;
+  if (!file) throw Error('esbuild wrote nothing for ' + entry);
+  return file.text;
 }
 const [template, style, worker]: [string, string, string] = await Promise.all([
   read('src/index.html'),
@@ -45,7 +46,8 @@ const policy: string = [
 for (const marker of ['{{CSP}}', '/*{{STYLE}}*/', '/*{{SCRIPT}}*/']) {
   if (template.split(marker).length !== 2) throw Error('Expected exactly one ' + marker);
 }
-// The formatter puts space around the two comments. It has to go, because the hashes cover everything inside the elements.
+// The formatter puts space around the two comments. It has to go, because the hashes cover everything inside the
+// elements.
 const output: string = template
   .replace('{{CSP}}', (): string => policy)
   .replace(/\s*\/\*\{\{STYLE\}\}\*\/\s*/, (): string => style)

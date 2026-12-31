@@ -17,7 +17,7 @@ pass_filenames = false
 always_run = true
 priority = 0
 
-# These two only read, so they run at the same time, after the files have their final form.
+# These two change no committed file, so they run at the same time, after the files have their final form.
 [[repos.hooks]]
 id = "types"
 name = "npm run types"

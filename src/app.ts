@@ -1,10 +1,12 @@
 import * as core from './core.ts';
-import { busy, createBackground, type Background } from './background.ts';
+import { createBackground, type Background } from './background.ts';
 import {
   HelpPage,
   NoticeList,
   type Opened,
   type PageCharts,
+  part,
+  parts,
   RepoList,
   RepoPage,
   reveal,
@@ -13,9 +15,9 @@ import {
   ToastList,
   TypeFilter,
 } from './elements.ts';
-import type { ImportResult, OpenedKind, Reading, RefreshOptions, SyncResult, Progress } from './github.ts';
+import type { OpenedKind, Reading, RefreshOptions, Progress } from './github.ts';
 import { topics, viewTexts, type Topic } from './help.ts';
-import type { Jobs, RefreshAllResult, RefreshResult } from './jobs.ts';
+import type { Answer, Calls } from './jobs.ts';
 import {
   markRead,
   merge,
@@ -27,16 +29,15 @@ import {
   type Task,
   type ImportTask,
 } from './notices.ts';
+import { fail, guard, ok, type Done, type Failed, type Failure, type Result } from './result.ts';
 import { oldAccounts, oldRepos, openStore, type Contents, type Store } from './store.ts';
 
 const syncInterval: number = core.limits.syncMinutes * 60000;
-// The element with this id. The type is checked here, so a template that no longer matches fails with the id instead of misbehaving later.
+// The element with this id.
 function $(id: string): HTMLElement;
 function $<T extends HTMLElement>(id: string, type: new () => T): T;
 function $(id: string, type: new () => HTMLElement = HTMLElement): HTMLElement {
-  const element: HTMLElement | null = document.getElementById(id);
-  if (!(element instanceof type)) throw Error('The page has no matching element: ' + id);
-  return element;
+  return part(document, '#' + id, type);
 }
 // A form field whose kind does not matter: all three have a string value.
 function field(id: string): HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement {
@@ -49,7 +50,8 @@ function field(id: string): HTMLInputElement | HTMLSelectElement | HTMLTextAreaE
     return element;
   throw Error('The page has no matching field: ' + id);
 }
-// Changes a text only when it differs: setting the same text again makes screen readers repeat a status and clears a selection.
+// Changes a text only when it differs: setting the same text again makes screen readers repeat a status and clears a
+// selection.
 function text(id: string, value: string): void {
   if ($(id).textContent !== value) $(id).textContent = value;
 }
@@ -165,7 +167,7 @@ const views: Readonly<Record<core.View, ViewTexts>> = {
 };
 
 function examples(): core.Repo[] {
-  return core.normalizePortfolio([
+  const data: (core.RepoInput & core.Slug)[] = [
     {
       id: 'demo-1',
       owner: 'acme-labs',
@@ -248,7 +250,8 @@ function examples(): core.Repo[] {
       language: 'Go',
       notes: 'Example data: check dependencies before archiving.',
     },
-  ]);
+  ];
+  return data.map(core.normalizeRepo);
 }
 
 const clock = (at: number): string => new Date(at).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
@@ -265,74 +268,72 @@ let syncAccounts: Set<string> = new Set();
 // The views whose introduction the user closed. It only grows, so a reading that started earlier cannot bring one back.
 const dismissed: Set<string> = new Set();
 let shownPage: string = '';
-const opened: Promise<Store> = openStore((): Contents => {
-  let first: core.Repo[] = [];
-  try {
-    first = oldRepos(localStorage) ?? examples();
-  } catch {
-    /* Damaged. start() reports it. */
-  }
-  return { repos: first, accounts: oldAccounts(localStorage) };
-}).catch((): never => {
-  throw Error('Browser storage is unavailable. Allow it for this page, then reload.');
-});
-
-async function load(): Promise<void> {
-  const { all, accounts, dismissed: closed, notices: saved }: Store = await opened;
-  syncAccounts = new Set(await accounts.keys());
-  (await closed.keys()).forEach((name: string): Set<string> => dismissed.add(name));
-  repos = core.keepUnchanged(repos, await all());
-  notices = newest(await saved.all());
-  render();
+const opened: Promise<Result<Store>> = guard(
+  (): Promise<Result<Store>> =>
+    openStore((): Done<Contents> => {
+      const saved: Result<core.Repo[] | null> = oldRepos(localStorage);
+      // Damaged data is not replaced by the examples. start() reports it.
+      return ok({ repos: saved.ok ? (saved.value ?? examples()) : [], accounts: oldAccounts(localStorage) });
+    }),
+).then(
+  (store: Result<Store>): Result<Store> =>
+    store.ok ? store : fail('other', 'Browser storage is unavailable. Allow it for this page, then reload.'),
+);
+// Runs something with the store. Says why when there is none, or when it fails.
+async function stored<Value>(run: (store: Store) => Promise<Result<Value>>): Promise<Result<Value>> {
+  const store: Result<Store> = await opened;
+  return store.ok ? await guard((): Promise<Result<Value>> => run(store.value)) : store;
 }
 
-// Shows what another tab or a job saved. A frame gathers a burst of changes into one update, and a hidden tab gets no frames,
-// so it catches up when it becomes visible again.
+// Reads everything that is saved. What can be read is used, also when another part cannot; then the first failure is
+// returned.
+const load = (): Promise<Result<void>> =>
+  stored(async (store: Store): Promise<Result<void>> => {
+    const accounts: Result<string[]> = await store.accounts.keys();
+    if (accounts.ok) syncAccounts = new Set(accounts.value);
+    const closed: Result<string[]> = await store.dismissed.keys();
+    if (closed.ok) for (const name of closed.value) dismissed.add(name);
+    const told: Result<Notice[]> = await store.notices.all();
+    if (told.ok) notices = newest(told.value);
+    const saved: Result<core.Repo[]> = await store.all();
+    if (saved.ok) repos = saved.value;
+    const all: Result<string[] | Notice[] | core.Repo[]>[] = [saved, told, closed, accounts];
+    return all.find((read: Result<string[] | Notice[] | core.Repo[]>): read is Failed => !read.ok) ?? ok(undefined);
+  });
+
+// Shows what another tab or a job saved. A frame gathers a burst of changes into one update, and a hidden tab gets no
+// frames, so it catches up when it becomes visible again.
 let reloading: boolean = false;
 function reload(): void {
   if (reloading) return;
   reloading = true;
   requestAnimationFrame(async (): Promise<void> => {
     reloading = false;
-    try {
-      await load();
-    } catch (error) {
-      text('storageStatus', 'The latest changes could not be read. Reload the page. ' + (error as Error).message);
-    }
+    const read: Result<void> = await load();
+    render();
+    if (!read.ok)
+      text('storageStatus', 'The latest changes could not be read. Reload the page. ' + read.failure.message);
   });
 }
 
 async function start(): Promise<void> {
-  try {
-    const store: Store = await opened;
+  const decided: Result<core.Repo[]> = await stored((store: Store): Promise<Result<core.Repo[]>> => {
     store.onChange(reload);
-    syncAccounts = new Set(await store.accounts.keys());
-    (await store.dismissed.keys()).forEach((name: string): Set<string> => dismissed.add(name));
-    notices = newest(await store.notices.all());
-    // Fields added since the last visit get their defaults, and time alone can change a decision.
-    repos = core.keepUnchanged(
-      repos,
-      await store.update((saved: readonly core.Repo[]): core.Repo[] => {
-        const loaded: core.Repo[] = saved.map(core.normalizeRepo);
-        const portfolio: core.PortfolioContext = core.portfolioContext(loaded);
-        const now: number = Date.now();
-        return loaded.map((repo: core.Repo): core.Repo => core.reconcileDecision(repo, now, portfolio));
-      }),
-    );
-    // Repeated on every visit until there is a portfolio again, because the damaged data is still there to be rescued.
-    if (!repos.length)
-      try {
-        oldRepos(localStorage);
-      } catch {
-        text(
-          'storageStatus',
-          'The portfolio saved earlier could not be read and was left unchanged. Import a backup to continue.',
-        );
-      }
-  } catch (error) {
-    text('storageStatus', (error as Error).message);
-  }
+    // Time alone can change a decision.
+    return store.update((saved: readonly core.Repo[]): core.Repo[] => {
+      const portfolio: core.PortfolioContext = core.portfolioContext(saved);
+      const now: number = Date.now();
+      return saved.map((repo: core.Repo): core.Repo => core.reconcileDecision(repo, now, portfolio));
+    });
+  });
+  const read: Result<void> = await load();
   render();
+  const restore: string = ' Import a backup to continue.';
+  if (!decided.ok) text('storageStatus', decided.failure.message + (decided.failure.kind === 'storage' ? restore : ''));
+  else if (!read.ok) text('storageStatus', read.failure.message);
+  // Repeated on every visit until there is a portfolio again, because the damaged data is still there to be rescued.
+  else if (!repos.length && !oldRepos(localStorage).ok)
+    text('storageStatus', 'The portfolio saved earlier could not be read and was left unchanged.' + restore);
 }
 
 const toasts: ToastList = $('toast', ToastList);
@@ -352,7 +353,8 @@ noticeList.addEventListener('beforetoggle', (): void => {
 });
 noticeList.addEventListener('toggle', (): void => toasts.place());
 
-// What a notification says. The repositories that failed are named by what is saved now, so one that was removed is not named.
+// What a notification says. The repositories that failed are named by what is saved now, so one that was removed is not
+// named.
 type Told = Pick<Notice, 'message' | 'retry'>;
 function about({ message, retry }: Told): string {
   const names: string[] =
@@ -367,38 +369,43 @@ function about({ message, retry }: Told): string {
 
 interface Telling extends Pick<Outcome, 'retry' | 'error'> {
   quiet?: boolean;
+  failure?: Failure;
 }
+const unsaved = ({ failure }: Failed): void =>
+  text('storageStatus', 'The notification could not be saved. ' + failure.message);
 // The only way to tell how a job ended: shows the message and keeps it in the list of notifications, whose rules are in
-// notices.ts. `quiet` keeps it off the screen. Without a message there is nothing to tell, but an earlier failure still ends.
-// A list that cannot be saved is reported here, so that no job fails because of it.
+// notices.ts. `quiet` keeps it off the screen. Without a message there is nothing to tell, but an earlier failure still
+// ends. `failure` is why the job failed. A list that cannot be saved is reported here, so that no job fails because of
+// it.
 async function report(
-  ran: Task | undefined,
+  ran: Task | null,
   message: string,
-  { quiet = false, ...outcome }: Telling = {},
+  { quiet = false, failure, ...outcome }: Telling = {},
 ): Promise<void> {
   // The job did not start, because another tab is busy. That is no failure and ends none.
-  if (message.includes(busy)) {
-    if (!quiet) toast(busy, true);
+  if (failure?.kind === 'busy') {
+    if (!quiet) toast(failure.message, true);
     return;
   }
-  let id: string = '';
-  try {
-    const { all, notices: saved }: Store = await opened;
-    repos = core.keepUnchanged(repos, await all());
+  const saved: Result<Notice[]> = await stored(async (store: Store): Promise<Result<Notice[]>> => {
+    const known: Result<core.Repo[]> = await store.all();
+    if (known.ok) repos = known.value;
     const place: Place = {
       id: Date.now().toString(36) + Math.random().toString(36).slice(2),
       now: Date.now(),
       max: core.limits.notices,
       current: (old: string): string | undefined => core.findRepo(repos, old)?.id,
     };
-    notices = await saved.update((list: readonly Notice[]): Notice[] =>
+    return await store.notices.update((list: readonly Notice[]): Notice[] =>
       record(list, { ran, message, ...outcome }, place),
     );
-    id = notices.find((notice: Notice): boolean => notice.message === message)?.id ?? '';
-  } catch (error) {
-    text('storageStatus', 'The notification could not be saved. ' + (error as Error).message);
-  }
+  });
+  if (saved.ok) notices = saved.value;
+  else unsaved(saved);
   render();
+  const id: string | undefined = saved.ok
+    ? saved.value.find((notice: Notice): boolean => notice.message === message)?.id
+    : undefined;
   if (message && !quiet)
     toasts.show(about({ message, retry: outcome.retry ?? null }), outcome.error ?? !!outcome.retry, (): void => {
       if (id) readNotices(id);
@@ -414,41 +421,46 @@ async function reportMetrics({ asked, failed, reason }: Reading, done: string = 
   );
 }
 // None of them were read. Without a connection, disconnected() has already said why.
-async function metricsFailed(ids: string[], error: unknown): Promise<void> {
-  if (login) await reportMetrics({ asked: ids, failed: ids, reason: (error as Error).message });
+async function metricsFailed(ids: string[], failure: Failure): Promise<void> {
+  if (!login) return;
+  const task: Task = { job: 'refresh', ids };
+  await report(task, 'Metrics could not be read completely. ' + failure.message, { retry: task, failure });
 }
 
 // Marks one notification as read, or all of them.
 async function readNotices(id?: string): Promise<void> {
-  try {
-    notices = await (await opened).notices.update((list: readonly Notice[]): Notice[] => markRead(list, id));
-  } catch (error) {
-    text('storageStatus', 'The notification could not be saved. ' + (error as Error).message);
-  }
+  const saved: Result<Notice[]> = await stored(
+    (store: Store): Promise<Result<Notice[]>> =>
+      store.notices.update((list: readonly Notice[]): Notice[] => markRead(list, id)),
+  );
+  if (saved.ok) notices = saved.value;
+  else unsaved(saved);
   render();
 }
 
-// Saves a change and shows the result, or says why it was not saved. `change` gets the repositories as they are now,
-// which can be newer than `repos` when another tab is open.
-type Change = (repos: readonly core.Repo[]) => core.Repo[];
-async function save(change: Change): Promise<boolean> {
-  try {
-    repos = core.keepUnchanged(repos, await (await opened).update(change));
+// Shows what was saved, or says why it was not. Returns whether it was.
+function settle(saved: Result<core.Repo[]>): boolean {
+  if (saved.ok) {
+    repos = saved.value;
     text('storageStatus', 'Saved in this browser · ' + clock(Date.now()));
-    return true;
-  } catch (error) {
-    // The browser's own errors. Ours already say what to do.
-    if (error instanceof DOMException) text('storageStatus', 'Save failed. Export the portfolio to JSON.');
-    toast(error instanceof DOMException ? 'Browser storage failed: ' + error.message : (error as Error).message, true);
-    return false;
-  } finally {
-    render();
+  } else {
+    const { kind, message }: Failure = saved.failure;
+    // The browser's own failures. Ours already say what to do.
+    if (kind === 'storage') text('storageStatus', 'Save failed. Export the portfolio to JSON.');
+    toast(kind === 'storage' ? 'Browser storage failed: ' + message : message, true);
   }
+  render();
+  return saved.ok;
 }
+// `change` gets the repositories as they are now, which can be newer than `repos` when another tab is open.
+type Change = (repos: readonly core.Repo[]) => core.Repo[] | Failed;
+const save = async (change: Change): Promise<boolean> =>
+  settle(await stored((store: Store): Promise<Result<core.Repo[]>> => store.update(change)));
 
 // What this page is running now, by the data-action of the button that shows it. A single refresh is `refresh:{id}`.
 const running: Set<string> = new Set();
-// These work on the whole portfolio through the connection, so one at a time. A retry, `retry:{id}` or `retryAll`, runs them.
+// These work on the whole portfolio through the connection, so one at a time. A retry, `retry:{id}` or `retryAll`, runs
+// them.
 const exclusive = (action: string): boolean =>
   ['connect', 'sync', 'refreshAll', 'importPublic'].includes(action) || action.startsWith('retry');
 const blocked = (action: string): boolean => running.has(action) || (exclusive(action) && [...running].some(exclusive));
@@ -467,10 +479,10 @@ async function during<T>(action: string, run: () => Promise<T>): Promise<T | und
   }
 }
 
-// Uses aria-disabled, because `disabled` takes the focus away from the button that was just pressed. The clicks are refused
-// by during().
+// Uses aria-disabled, because `disabled` takes the focus away from the button that was just pressed. The clicks are
+// refused by during().
 function showRunning(): void {
-  document.querySelectorAll<HTMLElement>('[data-action], [data-refresh]').forEach((button: HTMLElement): void => {
+  parts(document, '[data-action], [data-refresh]', HTMLElement).forEach((button: HTMLElement): void => {
     const action: string = button.dataset.action ?? 'refresh:' + button.dataset.refresh;
     button.setAttribute('aria-busy', String(running.has(action)));
     button.setAttribute('aria-disabled', String(blocked(action)));
@@ -479,7 +491,8 @@ function showRunning(): void {
 
 declare const WORKER_SOURCE: string; // src/worker.ts, inserted by scripts/build.ts.
 const workerUrl: string = URL.createObjectURL(new Blob([WORKER_SOURCE], { type: 'text/javascript' }));
-// Requests run in the worker, which alone keeps the token. What it saves reaches this page like the changes of another tab.
+// Requests run in the worker, which alone keeps the token. What it saves reaches this page like the changes of another
+// tab.
 const { call, stop }: Background = createBackground(
   (): Worker => new Worker(workerUrl),
   (reason: string): void => disconnected(reason, true),
@@ -495,7 +508,7 @@ function disconnected(message: string, error: boolean = false): void {
   lastSyncAt = 0;
   syncMessage = '';
   render();
-  if (error) report(undefined, message, { error });
+  if (error) report(null, message, { error });
   else toast(message);
 }
 
@@ -510,15 +523,14 @@ function decide(repo: core.Repo, choice: core.Decision | undefined, portfolio: c
 async function setAutoSync(account: string, on: boolean): Promise<void> {
   if (on) syncAccounts.add(account);
   else syncAccounts.delete(account);
-  try {
-    const { accounts }: Store = await opened;
-    await (on ? accounts.set(account, true) : accounts.delete(account));
-  } catch {
-    toast('Automatic sync preferences could not be saved in this browser.', true);
-  }
+  const saved: Result<void> = await stored(
+    ({ accounts }: Store): Promise<Result<void>> => (on ? accounts.set(account, true) : accounts.delete(account)),
+  );
+  if (!saved.ok) toast('Automatic sync preferences could not be saved in this browser.', true);
 }
 
-// The repository page lives at #repo/{id}; the id is the stored one (gh-123, owner/name or demo-*), so it survives renames.
+// The repository page lives at #repo/{id}; the id is the stored one (gh-123, owner/name or demo-*), so it survives
+// renames.
 function routeId(): string {
   if (!location.hash.startsWith('#repo/')) return '';
   try {
@@ -529,10 +541,7 @@ function routeId(): string {
 }
 
 // Views live at #view/{name}. Any other address shows the overview.
-function routeView(): core.View {
-  const name: string = location.hash.replace(/^#view\//, '');
-  return Object.hasOwn(views, name) ? (name as core.View) : 'overview';
-}
+const routeView = (): core.View => core.oneOf(core.views, location.hash.replace(/^#view\//, '')) ?? 'overview';
 const viewHash = (): string => (view === 'overview' ? '#' : '#view/' + view);
 
 // Goes back to the list from an address that shows nothing any more, and keeps that address out of Back.
@@ -540,32 +549,33 @@ function leavePage(): void {
   history.replaceState(null, '', viewHash());
 }
 
-// What the charts of the opened pages show, until the page is reloaded. A failed one is read again when the user asks for it
-// or connects to GitHub.
-const readings: Map<string, unknown> = new Map();
+// What the charts of the opened pages show, until the page is reloaded. A failed one is read again when the user asks
+// for it or connects to GitHub.
+type Read<Name extends 'history' | 'opened'> = Answer<Name> | 'loading';
+type Readings = { [Name in 'history' | 'opened']: Map<string, Read<Name>> };
+const readings: Readings = { history: new Map(), opened: new Map() };
 function forgetFailures(): void {
-  for (const [key, answer] of readings) if (answer instanceof Error) readings.delete(key);
+  for (const known of [readings.history, readings.opened])
+    for (const [key, answer] of known) if (answer !== 'loading' && !answer.ok) known.delete(key);
 }
-type Read<Name extends 'history' | 'opened'> = Awaited<ReturnType<Jobs[Name]>> | 'loading' | Error;
-function reading<Name extends 'history' | 'opened'>(name: Name, ...args: Parameters<Jobs[Name]>): Read<Name> {
-  const key: string = [name, ...args].join(':');
-  if (!readings.has(key)) {
-    readings.set(key, 'loading');
-    call(name, ...args)
-      .catch((error: Error): Error => error)
-      .then((answer: Read<Name>): void => {
-        readings.set(key, answer);
-        render();
-      });
-  }
-  return readings.get(key) as Read<Name>;
+function reading<Name extends 'history' | 'opened'>(name: Name, ...args: Calls[Name]['args']): Read<Name> {
+  const known: Map<string, Read<Name>> = readings[name];
+  const key: string = args.join(':');
+  const answered: Read<Name> | undefined = known.get(key);
+  if (answered) return answered;
+  known.set(key, 'loading');
+  call(name, ...args).then((answer: Answer<Name>): void => {
+    known.set(key, answer);
+    render();
+  });
+  return 'loading';
 }
 function readingsOf({ id, registry, packageName, unavailable }: core.Repo): PageCharts {
   if (id.startsWith('demo-')) return {};
   // What was read stays when the connection is closed. A failure does not: only a new connection can help then.
   const work = (kind: OpenedKind): Opened => {
-    const known: unknown = readings.get('opened:' + id + ':' + kind);
-    return login || (known && !(known instanceof Error)) ? reading('opened', id, kind) : 'offline';
+    const known: Read<'opened'> | undefined = readings.opened.get(id + ':' + kind);
+    return login || known === 'loading' || known?.ok ? reading('opened', id, kind) : 'offline';
   };
   return {
     ...(registry !== 'none' && packageName ? { history: reading('history', registry, packageName) } : {}),
@@ -573,11 +583,11 @@ function readingsOf({ id, registry, packageName, unavailable }: core.Repo): Page
   };
 }
 
-// The top bar is one line. When the menu does not fit, its texts become tooltips. When that is not enough, the app's name
-// goes, too, and then the counts. Measured, because it depends on the counts and on the browser's font.
-const bar: HTMLElement = document.querySelector<HTMLElement>('.topbar')!;
-const menu: Element = bar.querySelector('.nav-list')!;
-const barEnd: Element = bar.querySelector('.top-actions')!;
+// The top bar is one line. When the menu does not fit, its texts become tooltips. When that is not enough, the app's
+// name goes, too, and then the counts. Measured, because it depends on the counts and on the browser's font.
+const bar: HTMLElement = part(document, '.topbar', HTMLElement);
+const menu: Element = part(bar, '.nav-list', Element);
+const barEnd: Element = part(bar, '.top-actions', Element);
 let fittedMenu: string | null = '';
 function fitBar(): void {
   fittedMenu = menu.textContent;
@@ -609,16 +619,18 @@ function render(): void {
     toast('Repository not found.', true);
     leavePage();
   }
-  const headings: string[] | ViewTexts = current
+  const [eyebrow = '', title = '', subtitle = '']: readonly string[] = current
     ? ['Repoatlas / repository', current.name, current.owner + '/' + current.name]
     : help
       ? ['Repoatlas / help', 'Help', 'What every field means, and how decisions are recommended.']
       : meta;
-  ['eyebrow', 'pageTitle', 'pageSubtitle'].forEach((id: string, index: number): void => text(id, headings[index]!));
-  document.title = headings[1] + ' — Repoatlas';
+  text('eyebrow', eyebrow);
+  text('pageTitle', title);
+  text('pageSubtitle', subtitle);
+  document.title = title + ' — Repoatlas';
   text('listHeading', meta[3]);
   text('listHint', meta[4]);
-  document.querySelectorAll<HTMLElement>('.topbar [data-view]').forEach((link: HTMLElement): void => {
+  parts(bar, '[data-view]', HTMLElement).forEach((link: HTMLElement): void => {
     const active: boolean = !current && link.dataset.view === (help ? 'help' : view);
     if (active === link.hasAttribute('aria-current')) return;
     if (!active) {
@@ -637,11 +649,11 @@ function render(): void {
   if (menu.textContent !== fittedMenu) fitBar(); // The counts change its width.
   const connection: HTMLElement = $('connectionButton');
   connection.classList.toggle('disconnected', !login);
-  connection.querySelector('.tip')!.textContent = login ? 'GitHub connection' : 'Connect to GitHub';
+  part(connection, '.tip', Element).textContent = login ? 'GitHub connection' : 'Connect to GitHub';
   // It does what the page is about. showRunning() below finds it by its action.
   const refresh: HTMLElement = $('refreshAll');
   refresh.dataset.action = current ? 'refresh:' + current.id : 'refreshAll';
-  refresh.querySelector('.tip')!.textContent = current ? 'Refresh this repository' : 'Refresh all repositories';
+  part(refresh, '.tip', Element).textContent = current ? 'Refresh this repository' : 'Refresh all repositories';
   const unread: number = notices.filter((notice: Notice): boolean => !notice.read).length;
   text('noticesTip', 'Notifications' + (unread ? ', ' + unread + ' unread' : ''));
   text('noticesCount', String(unread));
@@ -724,20 +736,16 @@ for (const key of editable) {
     title: 'Explanation, in a new tab',
     ariaLabel: 'Explanation of ' + topics[explained[key]] + ', in a new tab',
   });
-  document.querySelector('label[for=' + key + ']')!.after(link);
+  part(document, 'label[for=' + key + ']', Element).after(link);
 }
 
-interface Backup {
-  schemaVersion?: unknown;
-  repositories?: unknown;
-}
 // The editor's fields as text. `shown` is what it was opened with: a field that still has that text was not edited.
 const formValues = (): Record<string, string> =>
   Object.fromEntries(['repoSlug', ...editable].map((key: string): [string, string] => [key, field(key).value]));
 let shown: Record<string, string> = formValues();
 
-// Leaving the page ends the connection and what is running, and drops what the editor has not saved. The browser words the
-// question itself. It asks only when the user has used the page, and never in Safari on iOS.
+// Leaving the page ends the connection and what is running, and drops what the editor has not saved. The browser words
+// the question itself. It asks only when the user has used the page, and never in Safari on iOS.
 window.addEventListener('beforeunload', (event: BeforeUnloadEvent): void => {
   const form: Record<string, string> = formValues();
   const edited: boolean =
@@ -769,11 +777,11 @@ function openEditor(repo?: core.Repo): void {
   shown = formValues();
   updatePackagePlaceholder();
   field('decision').disabled = !!repo && core.isArchived(repo);
+  const previous: core.DecisionEntry | undefined = repo?.decisionHistory.at(-1);
   $('decisionExplanation').textContent = repo
     ? (repo.decision
         ? repo.decision + ' · ' + (repo.decisionReason || 'Existing decision retained.')
-        : 'Not decided yet.') +
-      (repo.decisionHistory?.length ? ' Previous: ' + repo.decisionHistory.at(-1)!.decision + '.' : '')
+        : 'Not decided yet.') + (previous ? ' Previous: ' + previous.decision + '.' : '')
     : 'A recommendation is calculated from available signals. You can override it.';
   $('deleteRepo').hidden = !repo;
   $('refreshOne').hidden = !repo || repo.id.startsWith('demo-');
@@ -799,16 +807,17 @@ $('repoForm').addEventListener('submit', async (event: SubmitEvent): Promise<voi
   const id: string = field('repoId').value;
   const form: Record<string, string> = formValues();
   const edited = (key: string): boolean => form[key] !== shown[key];
-  // Everything is worked out from `current`, because a sync or another tab may have changed the entry since the editor opened.
-  const saved: boolean = await save((current: readonly core.Repo[]): core.Repo[] => {
+  // Everything is worked out from `current`, because a sync or another tab may have changed the entry since the editor
+  // opened.
+  const saved: boolean = await save((current: readonly core.Repo[]): core.Repo[] | Failed => {
     const old: core.Repo | undefined = id ? core.findRepo(current, id) : undefined;
-    if (id && !old) throw Error('This repository is no longer in the portfolio.');
+    if (id && !old) return fail('missing', 'This repository is no longer in the portfolio.');
     // An untouched name is not a request for another repository, even when a sync saved a rename meanwhile.
     const { owner, name }: core.Slug = old && !edited('repoSlug') ? old : slug;
     const key: string = core.repoKey({ owner, name });
     const same: core.Repo | null = old && core.repoKey(old) === key ? old : null;
     if (!same && current.some((repo: core.Repo): boolean => core.repoKey(repo) === key))
-      throw Error('This repository is already in the portfolio.');
+      return fail('invalid', 'This repository is already in the portfolio.');
     const values: Record<string, string | undefined> = Object.fromEntries(
       editable
         .filter((field: EditableField): boolean => field !== 'decision' && (!same || edited(field)))
@@ -835,13 +844,14 @@ $('repoForm').addEventListener('submit', async (event: SubmitEvent): Promise<voi
 
 const refreshOne = (id: string): Promise<void> =>
   during('refresh:' + id, async (): Promise<void> => {
-    try {
-      const { warnings }: RefreshResult = await call('refresh', id);
-      await reportMetrics({ asked: [id], failed: warnings.length ? [id] : [], reason: warnings.join(' · ') });
-      if (!warnings.length) toast('Metrics refreshed.');
-    } catch (error) {
-      await metricsFailed([id], error);
+    const read: Answer<'refresh'> = await call('refresh', id);
+    if (!read.ok) {
+      await metricsFailed([id], read.failure);
+      return;
     }
+    const { warnings }: Calls['refresh']['answer'] = read.value;
+    await reportMetrics({ asked: [id], failed: warnings.length ? [id] : [], reason: warnings.join(' · ') });
+    if (!warnings.length) toast('Metrics refreshed.');
   });
 
 // The result of a sync leaves the banner by itself, but not from under the pointer or the keyboard focus.
@@ -864,38 +874,39 @@ async function sync(automatic: boolean): Promise<void> {
   const user: string = login;
   const account: string = user.toLowerCase();
   const task: Task = { job: 'sync', account };
-  // The banner moves the page, so a sync that starts by itself later on does not open it. The progress bar shows that one.
+  // The banner moves the page, so a sync that starts by itself later on does not open it. The progress bar shows that
+  // one.
   if (!automatic || !lastSyncAt) syncMessage = 'Synchronizing repositories…';
   render();
-  try {
-    const result: SyncResult = await call('sync');
-    lastSyncAt = Date.now();
-    if (!automatic) await setAutoSync(account, autoSyncPreference);
-    const { summary: s, warnings, metrics }: SyncResult = result;
-    let message: string =
-      s.added +
-      ' added · ' +
-      s.unavailable +
-      ' unavailable · ' +
-      s.restored +
-      ' restored · ' +
-      s.decisionsChanged +
-      ' decisions changed.';
-    if (warnings.length) message += ' ' + warnings.length + ' verification warning(s). ' + warnings[0];
-    if (syncMessage) showSynced('Last sync: ' + clock(lastSyncAt) + ' · ' + message);
-    // The list compares the texts, so the time is only in the banner.
-    const news: number | boolean =
-      !automatic || s.added || s.unavailable || s.restored || s.decisionsChanged || warnings.length;
-    await report(task, news ? 'Sync of ' + user + ': ' + message : '', { retry: warnings.length ? task : null });
-    await reportMetrics(metrics);
-  } catch (error) {
-    const reason: string = ' did not finish. ' + (error as Error).message + ' What was already saved is kept.';
+  const synced: Answer<'sync'> = await call('sync');
+  if (!synced.ok) {
+    const { failure }: Failed = synced;
+    const reason: string = ' did not finish. ' + failure.message + ' What was already saved is kept.';
     syncMessage = 'The sync' + reason;
     // Without a connection, disconnected() has already said why.
-    if (login) await report(task, 'The sync of ' + user + reason, { retry: task, quiet: automatic });
-  } finally {
+    if (login) await report(task, 'The sync of ' + user + reason, { retry: task, quiet: automatic, failure });
     render();
+    return;
   }
+  lastSyncAt = Date.now();
+  if (!automatic) await setAutoSync(account, autoSyncPreference);
+  const { summary: s, warnings, metrics }: Calls['sync']['answer'] = synced.value;
+  let message: string =
+    s.added +
+    ' added · ' +
+    s.unavailable +
+    ' unavailable · ' +
+    s.restored +
+    ' restored · ' +
+    s.decisionsChanged +
+    ' decisions changed.';
+  if (warnings.length) message += ' ' + warnings.length + ' verification warning(s). ' + warnings[0];
+  if (syncMessage) showSynced('Last sync: ' + clock(lastSyncAt) + ' · ' + message);
+  // The list compares the texts, so the time is only in the banner.
+  const news: number | boolean =
+    !automatic || s.added || s.unavailable || s.restored || s.decisionsChanged || warnings.length;
+  await report(task, news ? 'Sync of ' + user + ': ' + message : '', { retry: warnings.length ? task : null });
+  await reportMetrics(metrics);
 }
 
 $('syncButton').onclick = $('syncNow').onclick = (): Promise<void> =>
@@ -908,17 +919,15 @@ $('closeSync').onclick = (): void => {
   render();
   $('connectionButton').focus(); // Its dialog can start a sync, too.
 };
-// Only closing it moves the page. When the view changes, the list is replaced as well, so render() shows or hides it at once.
+// Only closing it moves the page. When the view changes, the list is replaced as well, so render() shows or hides it at
+// once.
 $('closeIntro').onclick = async (): Promise<void> => {
   const closed: core.View = view;
   dismissed.add(closed);
   reveal($('viewIntro'), false);
   $('listHeading').focus();
-  try {
-    await (await opened).dismissed.set(closed, true);
-  } catch {
-    toast('This could not be saved in this browser, so the introduction returns after a reload.', true);
-  }
+  const saved: Result<void> = await stored((store: Store): Promise<Result<void>> => store.dismissed.set(closed, true));
+  if (!saved.ok) toast('This could not be saved in this browser, so the introduction returns after a reload.', true);
 };
 function maybeAutoSync(): void {
   if (
@@ -948,16 +957,14 @@ async function refreshAll(): Promise<void> {
 }
 // Reads the metrics of all available repositories, or only of those that failed before. `ids` are the ones it is about.
 async function readMetrics(ids: string[], again: boolean = false): Promise<void> {
-  try {
-    const result: RefreshAllResult = await call('refreshAll', again ? ids : undefined);
-    await reportMetrics(
-      result,
-      result.total ? 'Refresh complete · ' + result.updated + '/' + result.total + ' updated.' : '',
-    );
-    if (!result.total) toast('Nothing to refresh: these repositories are no longer in the portfolio.', true);
-  } catch (error) {
-    await metricsFailed(ids, error);
+  const read: Answer<'refreshAll'> = await call('refreshAll', again ? ids : undefined);
+  if (!read.ok) {
+    await metricsFailed(ids, read.failure);
+    return;
   }
+  const { total, updated, ...reading }: Calls['refreshAll']['answer'] = read.value;
+  await reportMetrics(reading, total ? 'Refresh complete · ' + updated + '/' + total + ' updated.' : '');
+  if (!total) toast('Nothing to refresh: these repositories are no longer in the portfolio.', true);
 }
 $('refreshAll').addEventListener('click', (): void => {
   const repo: core.Repo | undefined = core.findRepo(repos, routeId());
@@ -1016,24 +1023,26 @@ $('publicForm').addEventListener('submit', (event: SubmitEvent): void => {
 });
 async function importPublic(name: string): Promise<void> {
   const task: Task = { job: 'import', user: name };
-  try {
-    await opened; // The worker does not create the database.
-    const { added, refreshed, packages, unchecked, limited }: ImportResult = await call('importPublic', name);
-    let message: string =
-      added || refreshed
-        ? name + ': ' + added + ' added · ' + refreshed + ' updated · ' + packages + ' new packages found.'
-        : name + ' has no public repositories.';
-    if (limited)
-      message +=
-        ' A rate limit stopped the search for packages. Import again later to check the remaining ' +
-        unchecked +
-        ' repositories.';
-    else if (unchecked)
-      message += ' Packages of ' + unchecked + ' repositories could not be read. Import again to retry.';
-    await report(task, message, { retry: unchecked ? task : null });
-  } catch (error) {
-    await report(task, 'The import of ' + name + ' failed. ' + (error as Error).message, { retry: task });
+  await opened; // The worker does not create the database.
+  const imported: Answer<'importPublic'> = await call('importPublic', name);
+  if (!imported.ok) {
+    const { failure }: Failed = imported;
+    await report(task, 'The import of ' + name + ' failed. ' + failure.message, { retry: task, failure });
+    return;
   }
+  const { added, refreshed, packages, unchecked, limited }: Calls['importPublic']['answer'] = imported.value;
+  let message: string =
+    added || refreshed
+      ? name + ': ' + added + ' added · ' + refreshed + ' updated · ' + packages + ' new packages found.'
+      : name + ' has no public repositories.';
+  if (limited)
+    message +=
+      ' A rate limit stopped the search for packages. Import again later to check the remaining ' +
+      unchecked +
+      ' repositories.';
+  else if (unchecked)
+    message += ' Packages of ' + unchecked + ' repositories could not be read. Import again to retry.';
+  await report(task, message, { retry: unchecked ? task : null });
 }
 // GitHub's GraphQL API has no anonymous access, so every refresh a user starts needs a token first.
 function connected(why: string = 'Connect a GitHub token to refresh metrics.'): boolean {
@@ -1041,8 +1050,8 @@ function connected(why: string = 'Connect a GitHub token to refresh metrics.'): 
   return !!login;
 }
 
-// Repeats what failed, one job after the other, like from the buttons that started it. What becomes of the notifications is
-// up to report(), as for every job.
+// Repeats what failed, one job after the other, like from the buttons that started it. What becomes of the
+// notifications is up to report(), as for every job.
 async function retry(failed: readonly Notice[]): Promise<void> {
   const tasks: Task[] = merge(failed.flatMap((notice: Notice): Task | never[] => notice.retry ?? []));
   if (
@@ -1075,31 +1084,32 @@ $('connectionForm').addEventListener('submit', async (event: SubmitEvent): Promi
     toast('Enter a GitHub token.', true);
     return;
   }
-  const open: boolean | undefined = await during('connect', async (): Promise<true | undefined> => {
-    try {
-      await opened; // The worker does not create the database.
-      const chosen: RefreshOptions = {
-        security: $('includeSecurity', HTMLInputElement).checked,
-        ci: $('includeCi', HTMLInputElement).checked,
-      };
-      const user: string = await call('connect', token, chosen);
-      login = user;
-      options = chosen;
-      forgetFailures();
-      autoSyncPreference = $('autoSync', HTMLInputElement).checked;
-      lastSyncAt = 0;
-      if (!autoSyncPreference) await setAutoSync(user.toLowerCase(), false);
-      syncMessage = syncAccounts.has(user.toLowerCase())
-        ? ''
-        : 'Import all repositories owned by ' + user + ' that are visible to this token.';
-      $('connectionDialog', HTMLDialogElement).close();
-      toast('GitHub connection opened: ' + user + '.');
-      return true;
-    } catch (error) {
-      $('connectionDetail').textContent = (error as Error).message || 'Connection failed.';
-    } finally {
+  const open: boolean | undefined = await during('connect', async (): Promise<boolean> => {
+    const chosen: RefreshOptions = {
+      security: $('includeSecurity', HTMLInputElement).checked,
+      ci: $('includeCi', HTMLInputElement).checked,
+    };
+    const store: Result<Store> = await opened; // The worker does not create the database.
+    const connection: Answer<'connect'> = store.ok ? await call('connect', token, chosen) : store;
+    if (!connection.ok) {
+      $('connectionDetail').textContent = connection.failure.message;
       render();
+      return false;
     }
+    const user: string = connection.value;
+    login = user;
+    options = chosen;
+    forgetFailures();
+    autoSyncPreference = $('autoSync', HTMLInputElement).checked;
+    lastSyncAt = 0;
+    if (!autoSyncPreference) await setAutoSync(user.toLowerCase(), false);
+    syncMessage = syncAccounts.has(user.toLowerCase())
+      ? ''
+      : 'Import all repositories owned by ' + user + ' that are visible to this token.';
+    $('connectionDialog', HTMLDialogElement).close();
+    toast('GitHub connection opened: ' + user + '.');
+    render();
+    return true;
   });
   if (open && autoSyncPreference && syncAccounts.has(login.toLowerCase()))
     during('sync', (): Promise<void> => sync(true));
@@ -1111,9 +1121,11 @@ $('disconnect').onclick = (): void => {
 };
 
 // Delegated from <main> so the list rows and the repository page share the same handlers.
-const main: HTMLElement = document.querySelector('main')!;
-const closest = (event: Event, selector: string): HTMLElement | null =>
-  event.target instanceof Element ? event.target.closest<HTMLElement>(selector) : null;
+const main: HTMLElement = part(document, 'main', HTMLElement);
+function closest({ target }: Event, selector: string): HTMLElement | null {
+  const found: Element | null = target instanceof Element ? target.closest(selector) : null;
+  return found instanceof HTMLElement ? found : null;
+}
 main.addEventListener('change', async (event: Event): Promise<void> => {
   const select: EventTarget | null = event.target;
   if (!(select instanceof HTMLSelectElement) || !select.dataset.decision) return;
@@ -1122,9 +1134,9 @@ main.addEventListener('change', async (event: Event): Promise<void> => {
     (decision: core.Decision): boolean => decision === select.value,
   );
   if (!choice && select.value !== 'auto') return;
-  const saved: boolean = await save((current: readonly core.Repo[]): core.Repo[] => {
+  const saved: boolean = await save((current: readonly core.Repo[]): core.Repo[] | Failed => {
     const repo: core.Repo | undefined = core.findRepo(current, id);
-    if (!repo || core.isArchived(repo)) throw Error('This repository was removed or archived meanwhile.');
+    if (!repo || core.isArchived(repo)) return fail('missing', 'This repository was removed or archived meanwhile.');
     const updated: core.Repo = decide(repo, choice, core.portfolioContext(current));
     return current.map((item: core.Repo): core.Repo => (item === repo ? updated : item));
   });
@@ -1135,7 +1147,7 @@ main.addEventListener('change', async (event: Event): Promise<void> => {
 main.addEventListener('click', (event: PointerEvent): void => {
   const open: HTMLElement | null = closest(event, '[data-open]');
   if (open) {
-    openEditor(core.findRepo(repos, open.dataset.open!));
+    openEditor(core.findRepo(repos, open.dataset.open ?? ''));
     return;
   }
   const refresh: HTMLElement | null = closest(event, '[data-refresh]');
@@ -1185,7 +1197,7 @@ $('clearDemo').onclick = async (): Promise<void> => {
 
 $('exportButton').onclick = (): void => {
   const content: string = JSON.stringify(
-    { schemaVersion: 1, exportedAt: new Date().toISOString(), repositories: core.normalizePortfolio(repos) },
+    { schemaVersion: 1, exportedAt: new Date().toISOString(), repositories: repos },
     null,
     2,
   );
@@ -1208,20 +1220,23 @@ $('importFile').addEventListener(
       const file: File | undefined = input.files?.[0];
       input.value = '';
       if (!file) return;
-      try {
-        if (file.size > 50 * 1024 * 1024) throw Error('The file is too large.');
-        const data: unknown[] | Backup = JSON.parse(await file.text());
-        if (!Array.isArray(data) && data.schemaVersion != null && data.schemaVersion !== 1)
-          throw Error('Unknown data format.');
-        const incoming: core.Repo[] = core.normalizePortfolio(Array.isArray(data) ? data : data.repositories);
-        if (
-          !confirm('Replace the current ' + repos.length + ' repositories with ' + incoming.length + ' repositories?')
-        )
-          return;
-        if (await save((): core.Repo[] => incoming)) toast('Portfolio imported.');
-      } catch (error) {
-        toast('Import failed: ' + (error as Error).message, true);
+      const incoming: Result<core.Repo[]> = await guard(
+        async (): Promise<Result<core.Repo[]>> =>
+          file.size > 50 * 1024 * 1024
+            ? fail('invalid', 'The file is too large.')
+            : core.parseBackup(await file.text()),
+      );
+      if (!incoming.ok) {
+        toast('Import failed: ' + incoming.failure.message, true);
+        return;
       }
+      const { value }: Done<core.Repo[]> = incoming;
+      if (!confirm('Replace the current ' + repos.length + ' repositories with ' + value.length + ' repositories?'))
+        return;
+      const saved: Result<core.Repo[]> = await stored(
+        (store: Store): Promise<Result<core.Repo[]>> => store.replace(value),
+      );
+      if (settle(saved)) toast('Portfolio imported.');
     }),
 );
 

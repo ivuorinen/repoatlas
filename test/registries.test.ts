@@ -1,21 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRegistries, type History, type Version, type Week } from '../src/registries.ts';
+import type { Result } from '../src/result.ts';
+import { present, response, type Call, type Content } from './support.ts';
 
 const day: number = 86400000;
-const response = (data: unknown, status: number = 200): Response => new Response(JSON.stringify(data), { status });
 const date = (time: number): string => new Date(time).toISOString().slice(0, 10);
 
-interface Call {
-  url: string;
-  options: RequestInit;
-}
 interface Run {
   result: History | null | string;
   calls: Call[];
   missing: Map<string, number>;
 }
-type Routes = Record<string, unknown>;
+// What an address answers. A function gets the whole address.
+type Route = Content | ((url: string) => Content);
+type Routes = Record<string, Route>;
+const isAsked = (route: Route): route is (url: string) => Content => typeof route === 'function';
 interface Days {
   downloads: { day: string; downloads: number }[];
 }
@@ -25,27 +25,26 @@ async function history(registry: 'npm' | 'packagist', name: string, now: string,
   const missing: Map<string, number> = new Map();
   const fetcher = async (input: string | URL | Request, options?: RequestInit): Promise<Response> => {
     const url: string = String(input);
-    calls.push({ url, options: options! });
-    const found: unknown = Object.entries(routes).find(([address]: [string, unknown]): boolean =>
+    calls.push({ url, options: present(options) });
+    const [, found]: [string, Route | null] = Object.entries(routes).find(([address]: [string, Route]): boolean =>
       url.startsWith(address),
-    )?.[1];
-    return found instanceof Response
-      ? found
-      : found === undefined
-        ? response({ error: 'not found' }, 404)
-        : response(typeof found === 'function' ? found(url) : found);
+    ) ?? ['', null];
+    if (found === null) return response({ error: 'not found' }, 404);
+    if (found instanceof Response) return found;
+    return response(isAsked(found) ? found(url) : found);
   };
-  const result: Promise<History | null> = createRegistries(fetcher, missing).history(registry, name, Date.parse(now));
-  return { result: await result.catch((error: Error): string => error.message), calls, missing };
+  const answer: Result<History | null> = await createRegistries(fetcher, missing).history(
+    registry,
+    name,
+    Date.parse(now),
+  );
+  return { result: answer.ok ? answer.value : answer.failure.message, calls, missing };
 }
 // One download on the first day of the range, two on the second and so on, for the days asked for.
 const perDay =
   (count: (_index: number) => number = (_index: number): number => 1): ((url: string) => Days) =>
   (url: string): Days => {
-    const [from, to]: [number, number] = /range\/([\d-]+):([\d-]+)\//
-      .exec(url)!
-      .slice(1)
-      .map((value: string): number => Date.parse(value)) as [number, number];
+    const [, from = NaN, to = NaN]: number[] = present(/range\/([\d-]+):([\d-]+)\//.exec(url)).map(Date.parse);
     return {
       downloads: Array.from(
         { length: (to - from) / day + 1 },
@@ -56,7 +55,7 @@ const perDay =
       ),
     };
   };
-const npm = (versions: Record<string, string>, downloads: unknown = perDay()): Routes => ({
+const npm = (versions: Record<string, string>, downloads: Route = perDay()): Routes => ({
   'https://api.npmjs.org/downloads/range/': downloads,
   'https://registry.npmjs.org/': {
     time: { created: '2014-01-01T00:00:00Z', ...versions },
@@ -93,7 +92,7 @@ test('npm days become full weeks from Monday to Sunday, without the last two day
   );
   assert.equal(result.weeks.length, 78);
   assert.deepEqual(
-    [result.weeks[0], result.weeks[1], result.weeks.at(-1)!.start],
+    [result.weeks[0], result.weeks[1], present(result.weeks.at(-1)).start],
     [{ start: '2025-06-23', downloads: 21 }, { start: '2025-06-30', downloads: 70 }, '2026-12-14'],
   );
   // On a Monday, Sunday is not final yet; on a Tuesday it is.
@@ -236,4 +235,25 @@ test('no downloads, an unknown package and a failed request are different answer
   );
   const invalid: Run = await history('npm', '../escape', '2026-12-23T10:00:00Z', {});
   assert.deepEqual([invalid.result, invalid.calls.length], ['Invalid package name.', 0]);
+});
+
+test('an answer in another form than the registry promises is an error that says so', async (): Promise<void> => {
+  const range: string = 'https://api.npmjs.org/downloads/range/';
+  const stats: string = 'https://packagist.org/packages/example/project/stats/all.json';
+  const known: Routes = { 'https://packagist.org/packages/example/project.json': { package: { versions: {} } } };
+  const cases: ['npm' | 'packagist', Routes][] = [
+    ['npm', { ...npm(old), [range]: ['a list'] }],
+    ['npm', npm(old, { downloads: 'many' })],
+    ['npm', npm(old, { downloads: [null] })],
+    ['npm', { ...npm(old), 'https://registry.npmjs.org/': 'text' }],
+    ['npm', { ...npm(old), 'https://registry.npmjs.org/': { versions: { '1.0.0': {} }, time: 'now' } }],
+    ['packagist', { ...known, [stats]: { labels: 'days', values: {} } }],
+    ['packagist', { ...known, [stats]: { labels: ['2026-12-01'], values: { 'example/project': 5 } } }],
+    ['packagist', { 'https://packagist.org/packages/example/project.json': { package: 'text' } }],
+  ];
+  for (const [registry, routes] of cases) {
+    const [project, name]: string[] = registry === 'npm' ? ['project', 'npm'] : ['example/project', 'Packagist'];
+    const { result }: Run = await history(registry, project ?? '', '2026-12-23T10:00:00Z', routes);
+    assert.equal(result, name + ' returned an unexpected response.', JSON.stringify(routes));
+  }
 });

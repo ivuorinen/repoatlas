@@ -78,13 +78,15 @@ Earlier versions saved the portfolio in localStorage. It is copied on the first 
 
 ## Source and build
 
-Node.js 24 or newer is required. The published page contains no third-party code. The packages in `package.json` are development tools: TypeScript and gql.tada check the types, GitHub's published GraphQL schema checks the queries, fake-indexeddb stands in for the browser's database in the tests, esbuild bundles the scripts, and Biome formats and checks the files.
+Node.js 24 or newer is required. The published page contains no third-party code. The packages in `package.json` are development tools: TypeScript, gql.tada, and type-coverage check the types, type-fest, @npm/types, and @octokit/openapi-types describe JSON and the answers of the registries and GitHub, GitHub's published GraphQL schema checks the queries, fake-indexeddb stands in for the browser's database in the tests, esbuild bundles the scripts, and Biome formats and checks the files.
 
 | Path | Purpose |
 | --- | --- |
 | `src/index.html` | HTML template |
 | `src/styles.css` | Styles |
 | `src/core.ts` | Data model, filtering, and metric handling |
+| `src/result.ts` | How something succeeds or fails |
+| `src/json.d.ts` | The type of everything that is read from outside |
 | `src/help.ts` | The explanations on the Help page |
 | `src/elements.ts` | The parts of the page that show data, as custom elements |
 | `src/chart.ts` | The charts |
@@ -106,7 +108,7 @@ npm run build
 npm run check
 ~~~
 
-Edit files in src, run `npm run format` and the build, and commit the generated dist/index.html as well. The check verifies the format, that every declaration has a written type, the types themselves, that the generated file matches its source, and runs the tests. GitHub Actions runs the check and `mise run lint` on pushes to main and pull requests.
+Edit files in src, run `npm run format` and the build, and commit the generated dist/index.html as well. The check verifies the format, that every declaration has a written type, the types themselves, that no value has an unproven one, that the generated file matches its source, and runs the tests. GitHub Actions runs the check and `mise run lint` on pushes to main and pull requests.
 
 With [mise](https://mise.jdx.dev), `mise install` installs Node.js and the linters that `mise.toml` names, and `mise run lint` checks the documentation and the CI workflow. `mise run lint-fix` formats all files and applies the safe fixes. To run it with the type check before every commit, install the Git hook: `prek install --hook-command 'mise exec -- prek'`.
 

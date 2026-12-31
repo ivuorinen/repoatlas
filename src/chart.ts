@@ -34,6 +34,12 @@ export interface Drawing {
 }
 
 type Place = Pick<Point, 'label' | 'at'>;
+// A point with its place in the drawing.
+interface Spot extends Point {
+  index: number;
+  x: number;
+  y: number;
+}
 
 const day: number = 86400000;
 const format = (options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat =>
@@ -126,7 +132,8 @@ function scale(max: number): number[] {
   const power: number = 10 ** Math.floor(Math.log10(rough));
   const step: number = Math.max(
     1,
-    [1, 2, 5, 10].map((factor: number): number => factor * power).find((value: number): boolean => value >= rough)!,
+    [1, 2, 5].map((factor: number): number => factor * power).find((value: number): boolean => value >= rough) ??
+      10 * power,
   );
   return Array.from(
     { length: Math.ceil(Math.max(max, 1) / step) + 1 },
@@ -141,7 +148,7 @@ const textWidth = (text: string): number =>
 
 export function draw({ kind, points, marks }: Chart, width: number): Drawing {
   const steps: number[] = scale(Math.max(0, ...points.map((point: Point): number => point.value)));
-  const top: number = steps.at(-1)!;
+  const top: number = Math.max(...steps);
   const number: Intl.NumberFormat = top >= 10000 ? compact : plain;
   const last: Point | undefined = points.at(-1);
   const left: number = Math.max(...steps.map((step: number): number => textWidth(number.format(step)))) + 10;
@@ -153,16 +160,20 @@ export function draw({ kind, points, marks }: Chart, width: number): Drawing {
       bars: Math.max(4, 28 - (width - left) / points.length / 2),
       stack: 4,
     }[kind];
-  // Room above for the marks with their labels, or for the number on the highest bar. Room below for the dates, and for the
-  // names of the releases above them.
+  // Room above for the marks with their labels, or for the number on the highest bar. Room below for the dates, and for
+  // the names of the releases above them.
   const ceiling: number = kind === 'line' ? 36 : 20;
   const floor: number = chartHeight - (kind === 'bars' ? 38 : 24);
-  const y: number[] = points.map((point: Point): number => floor - ((floor - ceiling) * point.value) / top);
   const slot: number = (right - left) / Math.max(points.length, 1);
   const from: number = (points[0]?.at ?? 0) - 3.5 * day;
   const across = (at: number): number => left + ((right - left) * (at - from)) / (points.length * 7 * day);
-  const x: number[] = points.map((point: Point, index: number): number =>
-    kind === 'bars' ? left + slot * (index + 0.5) : across(point.at),
+  const spots: Spot[] = points.map(
+    (point: Point, index: number): Spot => ({
+      ...point,
+      index,
+      x: kind === 'bars' ? left + slot * (index + 0.5) : across(point.at),
+      y: floor - ((floor - ceiling) * point.value) / top,
+    }),
   );
   const n = (value: number): string => String(Math.round(value * 10) / 10);
   const text = (style: string, atX: number, atY: number, anchor: string, value: string): string =>
@@ -186,7 +197,8 @@ export function draw({ kind, points, marks }: Chart, width: number): Drawing {
       line(step ? 'grid' : 'axis', left, at, right, at) + text('tick', left - 8, at + 4, 'end', number.format(step))
     );
   });
-  // Centered on its place, or as near to it as the chart allows. Says whether there was room next to the others of its row.
+  // Centered on its place, or as near to it as the chart allows. Says whether there was room next to the others of its
+  // row.
   const rows: Record<number, [number, number][]> = {};
   const label = (style: string, at: number, atY: number, value: string): boolean => {
     const half: number = textWidth(value) / 2;
@@ -204,37 +216,38 @@ export function draw({ kind, points, marks }: Chart, width: number): Drawing {
   };
 
   if (kind !== 'bars')
-    for (const [at, value] of dates(points, x, across, right - left)) label('tick', at, chartHeight - 6, value);
+    for (const [at, value] of dates(spots, across, right - left)) label('tick', at, chartHeight - 6, value);
   if (kind === 'line') {
     // Narrow enough for one per week. The roundest versions get their label first, then the newest.
     const half: number = Math.min(4.5, Math.max(1.5, slot / 2 - 1));
     for (const mark of [...marks].sort(
       (a: Mark, b: Mark): number => detailOf(a.version) - detailOf(b.version) || b.point - a.point,
     )) {
-      const at: number = x[mark.point]!;
+      const at: number | undefined = spots[mark.point]?.x;
+      if (at === undefined) continue;
       parts.push('<path class="chart-mark" d="M' + n(at - half) + ' 19h' + n(2 * half) + 'l' + n(-half) + ' 8z"/>');
       if (label('mark-label', at, 12, mark.version + (mark.more ? ' +' + mark.more : '')))
         parts.push(line('mark-line', at, 27, at, floor));
     }
-    const path: string = points
-      .map((_: Point, index: number): string => (index ? 'L' : 'M') + n(x[index]!) + ' ' + n(y[index]!))
-      .join('');
-    if (points.length > 1)
+    const path: string = spots.map(({ index, x, y }: Spot): string => (index ? 'L' : 'M') + n(x) + ' ' + n(y)).join('');
+    const [start]: Spot[] = spots;
+    const end: Spot | undefined = spots.at(-1);
+    if (start && spots.length > 1)
       parts.push(
         '<path class="chart-area" d="' +
           path +
           'V' +
           floor +
           'H' +
-          n(x[0]!) +
+          n(start.x) +
           'z"/><path class="chart-line" d="' +
           path +
           '"/>',
       );
-    if (last)
+    if (end)
       parts.push(
-        '<circle class="chart-dot" cx="' + n(x.at(-1)!) + '" cy="' + n(y.at(-1)!) + '" r="4"/>',
-        text('value', x.at(-1)! + 9, y.at(-1)! + 4, 'start', number.format(last.value)),
+        '<circle class="chart-dot" cx="' + n(end.x) + '" cy="' + n(end.y) + '" r="4"/>',
+        text('value', end.x + 9, end.y + 4, 'start', number.format(end.value)),
       );
     parts.push(
       '<g class="chart-cursor" visibility="hidden">' +
@@ -245,13 +258,13 @@ export function draw({ kind, points, marks }: Chart, width: number): Drawing {
     const bar: number = Math.max(1, Math.min(24, slot - 2));
     if (kind === 'bars') {
       // Dates with the name above them, from the newest one back. Then names alone where there is still room.
-      const name = (index: number): boolean => label('mark-label', x[index]!, chartHeight - 21, points[index]!.label);
-      for (let index: number = points.length - 1; index >= 0; index--)
-        if (label('tick', x[index]!, chartHeight - 6, full.format(points[index]!.at))) name(index);
-      for (let index: number = points.length - 1; index >= 0; index--) name(index);
+      const name = (spot: Spot): boolean => label('mark-label', spot.x, chartHeight - 21, spot.label);
+      const newest: Spot[] = [...spots].reverse();
+      for (const spot of newest) if (label('tick', spot.x, chartHeight - 6, full.format(spot.at))) name(spot);
+      for (const spot of newest) name(spot);
     }
     // From `bottom` up, with rounded corners at the top.
-    const column = (style: string, index: number, bottom: number, height: number, corner: number): void => {
+    const column = (style: string, { index, x }: Spot, bottom: number, height: number, corner: number): void => {
       const round: number = Math.min(corner, bar / 2, height);
       parts.push(
         '<path class="' +
@@ -259,7 +272,7 @@ export function draw({ kind, points, marks }: Chart, width: number): Drawing {
           '" data-point="' +
           index +
           '" d="M' +
-          n(x[index]! - bar / 2) +
+          n(x - bar / 2) +
           ' ' +
           n(bottom) +
           'v' +
@@ -283,11 +296,11 @@ export function draw({ kind, points, marks }: Chart, width: number): Drawing {
           'z"/>',
       );
     };
-    points.forEach((point: Point, index: number): void => {
-      const height: number = floor - y[index]!;
+    for (const point of spots) {
+      const height: number = floor - point.y;
       if (!point.parts) {
-        if (height > 0) column('chart-bar', index, floor, height, 4);
-        return;
+        if (height > 0) column('chart-bar', point, floor, height, 4);
+        continue;
       }
       let below: number = 0;
       for (const [part, value] of point.parts.entries()) {
@@ -297,41 +310,33 @@ export function draw({ kind, points, marks }: Chart, width: number): Drawing {
         below += value;
         // A gap separates it from the part above, unless nothing would be left of it.
         const highest: boolean = below === point.value;
-        column('chart-bar chart-part-' + part, index, bottom, highest ? size : Math.max(size - 2, 1), highest ? 4 : 0);
+        column('chart-bar chart-part-' + part, point, bottom, highest ? size : Math.max(size - 2, 1), highest ? 4 : 0);
       }
-    });
-    const highest: number = points.reduce(
-      (best: number, point: Point, index: number): number => (point.value > points[best]!.value ? index : best),
-      0,
-    );
-    if (points[highest]?.value) label('value', x[highest]!, y[highest]! - 6, number.format(points[highest].value));
+    }
+    const most: number = Math.max(...points.map((point: Point): number => point.value));
+    const highest: Spot | undefined = spots.find((spot: Spot): boolean => spot.value === most);
+    if (highest?.value) label('value', highest.x, highest.y - 6, number.format(highest.value));
   }
   return {
     svg: '<svg width="' + width + '" height="' + chartHeight + '" aria-hidden="true">' + parts.join('') + '</svg>',
-    x,
-    y,
+    x: spots.map((spot: Spot): number => spot.x),
+    y: spots.map((spot: Spot): number => spot.y),
   };
 }
 
 // Labels below the line: months, or the first day of each week where a month would say too little.
-function dates(
-  points: Point[],
-  x: number[],
-  across: (at: number) => number,
-  width: number,
-): [at: number, label: string][] {
-  if (points.length < 10)
-    return points.map((point: Point, index: number): [number, string] => [
-      x[index]!,
-      monthDay.format(point.at - 3.5 * day),
-    ]);
-  const first: Date = new Date(points[0]!.at - 3.5 * day);
-  const months: number = Math.ceil((points.length * 7) / 30);
+function dates(spots: Spot[], across: (at: number) => number, width: number): [at: number, label: string][] {
+  const [oldest]: Spot[] = spots;
+  const newest: Spot | undefined = spots.at(-1);
+  if (!oldest || !newest || spots.length < 10)
+    return spots.map(({ x, at }: Spot): [number, string] => [x, monthDay.format(at - 3.5 * day)]);
+  const first: Date = new Date(oldest.at - 3.5 * day);
+  const months: number = Math.ceil((spots.length * 7) / 30);
   const every: number = [1, 2, 3, 6, 12].find((step: number): boolean => (width / months) * step >= 60) ?? 12;
   return Array.from({ length: months + 1 }, (_: undefined, index: number): number =>
     Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1 + index),
   )
-    .filter((at: number): boolean => new Date(at).getUTCMonth() % every === 0 && at <= points.at(-1)!.at)
+    .filter((at: number): boolean => new Date(at).getUTCMonth() % every === 0 && at <= newest.at)
     .map((at: number, index: number): [number, string] => [
       across(at),
       (index && new Date(at).getUTCMonth() ? month : monthYear).format(at),

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type { JsonValue } from 'type-fest';
 import {
   createClient,
   explain,
@@ -13,6 +14,7 @@ import {
   type Progress,
 } from '../src/github.ts';
 import type { Group, Metrics } from '../src/queries.ts';
+import { ok, type Failed, type Failure, type Result } from '../src/result.ts';
 import type { Store } from '../src/store.ts';
 import {
   normalizeRepo,
@@ -20,14 +22,22 @@ import {
   type OpenedWork,
   type Repo,
   type RepoInput,
+  type Slug,
   type WorkflowRun,
   type ReleaseFile,
 } from '../src/core.ts';
+import {
+  asked,
+  authorization,
+  failsAs,
+  present,
+  response,
+  unwrap,
+  type Asked,
+  type Call,
+  type Content,
+} from './support.ts';
 
-interface Call {
-  url: string;
-  options: RequestInit & { headers?: Record<string, string> };
-}
 interface Stub {
   fetcher: typeof fetch;
   calls: Call[];
@@ -62,19 +72,21 @@ interface PublicRepo {
   forks_count: number;
   stargazers_count: number;
 }
-type Route = [RegExp, unknown];
-const response = (data: unknown, status: number = 200, headers: Record<string, string> = {}): Response =>
-  new Response(JSON.stringify(data), { status, headers });
+// A reply that is not a function is sent as it is.
+type Route = [pattern: RegExp, reply: Content | ((call: Call) => Response)];
+
+const isReply = (reply: Route[1]): reply is (call: Call) => Response => typeof reply === 'function';
 
 // Routes are [pattern, reply]; the first match wins, so test-specific routes go before the defaults.
 function stub(routes: Route[]): Stub {
   const calls: Call[] = [];
   const fetcher = async (input: string | URL | Request, options?: RequestInit): Promise<Response> => {
-    const call: Call = { url: String(input), options } as Call;
+    const call: Call = { url: String(input), options: options ?? {} };
     calls.push(call);
     const route: Route | undefined = routes.find(([pattern]: Route): boolean => pattern.test(call.url));
     if (!route) throw Error('Unexpected request: ' + call.url);
-    return typeof route[1] === 'function' ? route[1](call) : response(route[1]);
+    const [, reply]: Route = route;
+    return isReply(reply) ? reply(call) : response(reply);
   };
   return { fetcher, calls };
 }
@@ -119,15 +131,15 @@ const defaults = (): Metrics => ({
 });
 
 // Answers GraphQL requests by operation name. A query a test does not expect fails it.
-type Variables = Record<string, unknown>;
-type Replies = Record<string, (variables: Variables) => unknown>;
+type Variables = Asked['variables'];
+type Replies = Record<string, (variables: Variables) => Content>;
 const graphql = (replies: Replies): Route => [
   /^https:\/\/api\.github\.com\/graphql$/,
   (call: Call): Response => {
-    const { query, variables }: { query: string; variables: Variables } = JSON.parse(String(call.options.body));
-    const name: string = /^query (\w+)/.exec(query)![1]!;
-    if (!replies[name]) throw Error('Unexpected query: ' + name);
-    return response(replies[name](variables));
+    const { operation, variables }: Asked = asked(call);
+    const reply: Replies[string] | undefined = replies[operation];
+    if (!reply) throw Error('Unexpected query: ' + operation);
+    return response(reply(variables));
   },
 ];
 const metrics = (groups: Partial<Metrics> = {}, errors: ApiError[] = [], more: Replies = {}): Route =>
@@ -144,7 +156,7 @@ const refresh = async (
   options: RefreshOptions = {},
 ): Promise<RefreshRun> => {
   const { fetcher, calls }: Stub = stub(routes);
-  return { ...(await createClient('secret', fetcher).refresh(repo, options)), calls };
+  return { ...unwrap(await createClient('secret', fetcher).refresh(repo, options)), calls };
 };
 const target: Refreshable = { owner: 'example', name: 'project', registry: 'none' };
 const human: Item = { authorAssociation: 'NONE', author: { __typename: 'User', login: 'someone' } };
@@ -212,26 +224,31 @@ test('issues and PRs are counted separately for people inside, people outside an
   assert.deepEqual([saved.internalIssues, saved.internalPrs], [3, 1]);
 });
 
-const opened = async (
+const open = async (
   replies: Replies,
   repo: Partial<Refreshable> = {},
   kind: OpenedKind = 'issues',
-): Promise<OpenedRun> => {
+): Promise<Result<OpenedRun>> => {
   const { fetcher, calls }: Stub = stub([graphql(replies)]);
-  const run: Promise<OpenedWork> = createClient('secret', fetcher).opened(
+  const run: Result<OpenedWork> = await createClient('secret', fetcher).opened(
     { ...target, ...repo },
     kind,
     Date.parse('2026-12-30T12:00:00Z'),
   );
-  return { ...(await run), calls };
+  return run.ok ? ok({ ...run.value, calls }) : run;
 };
+const opened = async (...args: Parameters<typeof open>): Promise<OpenedRun> => unwrap(await open(...args));
 const dated = (createdAt: string, item: Item = human): Dated => ({ createdAt, ...item });
-const openedPage = (nodes: object[], next: string | null = null, fullDatabaseId: string = '1'): GraphqlAnswer => ({
+const openedPage = (
+  nodes: (object | null)[],
+  next: string | null = null,
+  fullDatabaseId: string = '1',
+): GraphqlAnswer => ({
   data: { repository: { fullDatabaseId, page: list(nodes, 5000, next) } },
 });
 
 test('opened issues and PRs are read newest first until the weeks are complete', async (): Promise<void> => {
-  const cursors: unknown[] = [];
+  const cursors: (JsonValue | undefined)[] = [];
   const { weeks, cut, calls }: OpenedRun = await opened(
     {
       PullsOpened: ({ after }: Variables): GraphqlAnswer => {
@@ -249,7 +266,7 @@ test('opened issues and PRs are read newest first until the weeks are complete',
   assert.deepEqual(weeks[0], { start: '2025-06-30', internal: 0, external: 1, automated: 0 });
   assert.deepEqual(weeks.at(-1), { start: '2026-12-21', internal: 0, external: 1, automated: 1 });
   assert.ok(calls.every((call: Call): boolean => call.url === 'https://api.github.com/graphql'));
-  const query: string = JSON.parse(String(calls[0]!.options.body)).query;
+  const { query }: Asked = asked(present(calls[0]));
   assert.match(query, /orderBy: \{ field: CREATED_AT, direction: DESC \}/);
   assert.doesNotMatch(query, /states/, 'closed ones count, too');
 });
@@ -269,9 +286,10 @@ test('opened issues stop at the limit of a list and say that weeks are missing',
   assert.deepEqual([weeks, cut], [[{ start: '2026-12-21', internal: 0, external: 700, automated: 0 }], true]);
 });
 
-test('opened issues of another repository, without permission or incomplete are an error', async (): Promise<void> => {
-  await assert.rejects(
-    opened({ IssuesOpened: (): GraphqlAnswer => openedPage([], null, '2') }, { githubId: 1 }),
+test('opened issues of another repository, without permission or incomplete are a failure', async (): Promise<void> => {
+  failsAs(
+    await open({ IssuesOpened: (): GraphqlAnswer => openedPage([], null, '2') }, { githubId: 1 }),
+    'other',
     /now belongs to a different repository/,
   );
   // Data next to an error can be partial, so it is not used.
@@ -281,16 +299,22 @@ test('opened issues of another repository, without permission or incomplete are 
       { type: 'FORBIDDEN', path: ['repository', 'page'], message: 'Resource not accessible by personal access token' },
     ],
   });
-  await assert.rejects(opened({ IssuesOpened: denied }), /the token has no Issues read permission/);
-  await assert.rejects(opened({ PullsOpened: denied }, {}, 'pulls'), /the token has no Pull requests read permission/);
-  for (const nodes of [[null], null])
-    await assert.rejects(
-      opened({ IssuesOpened: (): GraphqlAnswer => openedPage(nodes as unknown as object[]) }),
-      /incomplete list/,
-    );
-  await assert.rejects(opened({ IssuesOpened: (): GraphqlAnswer => openedPage([], 'i1') }), /incomplete list/);
+  failsAs(await open({ IssuesOpened: denied }), 'refused', /the token has no Issues read permission/);
+  failsAs(
+    await open({ PullsOpened: denied }, {}, 'pulls'),
+    'refused',
+    /the token has no Pull requests read permission/,
+  );
+  const incomplete: (() => GraphqlAnswer)[] = [
+    (): GraphqlAnswer => openedPage([null]),
+    (): GraphqlAnswer => ({
+      data: { repository: { fullDatabaseId: '1', page: { ...list([], 5000), nodes: null } } },
+    }),
+    (): GraphqlAnswer => openedPage([], 'i1'),
+  ];
+  for (const answer of incomplete) failsAs(await open({ IssuesOpened: answer }), 'invalid', /incomplete list/);
   const { fetcher, calls }: Stub = stub([]);
-  await assert.rejects(createClient('', fetcher).opened(target, 'issues'), /Connect a GitHub token/);
+  failsAs(await createClient('', fetcher).opened(target, 'issues'), 'disconnected', /Connect a GitHub token/);
   assert.equal(calls.length, 0);
 });
 
@@ -309,7 +333,7 @@ test('activity dates come from default-branch commits and only an empty reposito
   assert.deepEqual([empty.patch.lastChange, empty.patch.lastCommit], ['', '']);
   assert.equal(Object.hasOwn(empty.patch, 'defaultBranch'), false);
   const hidden: RefreshRun = await refresh([metrics({ commits: { isEmpty: false, defaultBranchRef: null } })]);
-  assert.match(hidden.warnings[0]!, /^Activity: the default branch could not be read/);
+  assert.match(present(hidden.warnings[0]), /^Activity: the default branch could not be read/);
   assert.equal(Object.hasOwn(hidden.patch, 'lastCommit'), false);
 });
 
@@ -363,12 +387,12 @@ test('the latest release, its age in commits and all downloads are recorded', as
   const large: RefreshRun = await refresh([
     metrics({ releases: { latestRelease: latest, releases: list([release([1], 101)]) } }),
   ]);
-  assert.match(large.warnings[0]!, /^Releases: .*more than 100 assets/);
+  assert.match(present(large.warnings[0]), /^Releases: .*more than 100 assets/);
   assert.equal(Object.hasOwn(large.patch, 'releaseDownloads'), false);
 });
 
 test('every page of a list is read before it becomes a count', async (): Promise<void> => {
-  const cursors: unknown[] = [];
+  const cursors: (JsonValue | undefined)[] = [];
   const follow =
     (nodes: object[], next: string | null = null): ((variables: Variables) => GraphqlAnswer) =>
     ({ after }: Variables): GraphqlAnswer => {
@@ -435,7 +459,7 @@ test('lists that are too long or incomplete keep the previous count', async (): 
       metrics({ issues, pulls: { pullRequests: list([human]) } }, [], more),
     ]);
     assert.equal(warnings.length, 1);
-    assert.match(warnings[0]!, message);
+    assert.match(present(warnings[0]), message);
     assert.equal(Object.hasOwn(patch, 'openIssues'), false);
     assert.equal(patch.openPrs, 1);
     assert.equal(calls.length, requests);
@@ -459,7 +483,7 @@ test('one missing permission leaves every other group intact and is named in the
       ]),
     ]);
     assert.equal(warnings.length, 1, key);
-    assert.match(warnings[0]!, new RegExp('no ' + permission + ' read permission'));
+    assert.match(present(warnings[0]), new RegExp('no ' + permission + ' read permission'));
     for (const other of groups)
       for (const name of other[3]) assert.equal(Object.hasOwn(patch, name), other[0] !== key, key + ' / ' + name);
     assert.ok(fields.every((name: keyof Repo): boolean => !Object.hasOwn(patch, name)));
@@ -477,7 +501,7 @@ test('partial data next to an error in the same group is not used', async (): Pr
     ]),
   ]);
   assert.equal(warnings.length, 1);
-  assert.match(warnings[0]!, /^Releases: .*too many resources/);
+  assert.match(present(warnings[0]), /^Releases: .*too many resources/);
   assert.equal(Object.hasOwn(patch, 'releaseDownloads'), false);
   assert.equal(patch.openIssues, 0);
 });
@@ -505,13 +529,9 @@ test('a missing repository, a reused name and a failed request write nothing', a
   assert.equal((await refresh([metrics()], { ...target, githubId: 1 })).warnings.length, 0);
   const limited: RefreshRun = await refresh([[/graphql$/, (): Response => response({}, 429)]]);
   assert.deepEqual([limited.patch, limited.rateLimited, limited.warnings.length], [{}, true, 1]);
-  await assert.rejects(
-    (): Promise<Refreshed> =>
-      createClient('', async (): Promise<never> => {
-        throw Error('No request may be sent.');
-      }).refresh(target),
-    /Connect a GitHub token/,
-  );
+  const { fetcher, calls }: Stub = stub([]);
+  failsAs(await createClient('', fetcher).refresh(target), 'disconnected', /Connect a GitHub token/);
+  assert.equal(calls.length, 0);
 });
 
 test('CI status is read only when enabled and a forbidden response then warns', async (): Promise<void> => {
@@ -524,7 +544,7 @@ test('CI status is read only when enabled and a forbidden response then warns', 
     { ci: true },
   );
   assert.equal(patch.ciStatus, 'failing');
-  assert.ok(Number.isFinite(Date.parse(patch.ciRefreshed!)));
+  assert.ok(Number.isFinite(Date.parse(present(patch.ciRefreshed))));
   assert.ok(
     calls.some((call: Call): boolean =>
       call.url.includes('/actions/runs?branch=release%2Fv2&exclude_pull_requests=true&per_page=50'),
@@ -539,7 +559,7 @@ test('CI status is read only when enabled and a forbidden response then warns', 
     { ci: true },
   );
   assert.equal(forbidden.warnings.length, 1);
-  assert.match(forbidden.warnings[0]!, /^CI:/);
+  assert.match(present(forbidden.warnings[0]), /^CI:/);
 });
 
 // Like GitHub, refuses a page number: https://docs.github.com/rest/dependabot/alerts
@@ -574,7 +594,7 @@ test('Dependabot alerts are counted across cursor pages when enabled', async ():
   );
   assert.deepEqual(warnings, []);
   assert.deepEqual([patch.dependabotOpen, patch.severeAlerts], [4, 2]);
-  assert.ok(Number.isFinite(Date.parse(patch.securityRefreshed!)));
+  assert.ok(Number.isFinite(Date.parse(present(patch.securityRefreshed))));
   assert.equal(calls.filter((call: Call): boolean => call.url.includes('/dependabot/')).length, 2);
   const off: RefreshRun = await refresh([metrics()]);
   assert.equal(Object.hasOwn(off.patch, 'dependabotOpen'), false);
@@ -633,7 +653,7 @@ test('a refused optional check keeps its previous values and says why', async ()
       options,
     );
     assert.equal(warnings.length, 1);
-    assert.match(warnings[0]!, message);
+    assert.match(present(warnings[0]), message);
     assert.equal(rateLimited, false);
     assert.equal(patch.visibility, 'private');
     assert.equal(patch.openIssues, 0);
@@ -642,7 +662,40 @@ test('a refused optional check keeps its previous values and says why', async ()
   }
 });
 
-const file = (content: unknown): { text: string } => ({
+test('an answer in another form than GitHub promises fails only its group and says so', async (): Promise<void> => {
+  const text = (): Response => new Response('<html>not json</html>');
+  const runs = (reply: Route[1]): [Route, RefreshOptions, string] => [[/\/actions\/runs\?/, reply], { ci: true }, 'CI'];
+  const dependabot = (reply: () => Response): [Route, RefreshOptions, string] => [
+    alerts(reply),
+    { security: true },
+    'Dependabot',
+  ];
+  for (const [route, options, group] of [
+    runs(null),
+    runs([]),
+    runs({ workflow_runs: 'none' }),
+    runs({ workflow_runs: [null] }),
+    runs({ workflow_runs: [{ workflow_id: 'one', status: 'completed', conclusion: 'success', event: 'push' }] }),
+    runs(text),
+    dependabot((): Response => response({})),
+    dependabot((): Response => response([null])),
+    dependabot((): Response => response(['high'])),
+    dependabot(text),
+  ]) {
+    const { patch, warnings }: RefreshRun = await refresh([route, metrics()], target, options);
+    assert.deepEqual(warnings, [group + ': GitHub returned an unexpected response.'], JSON.stringify(route[1]));
+    assert.equal(patch.openIssues, 0);
+    for (const field of ['ciStatus', 'dependabotOpen']) assert.equal(Object.hasOwn(patch, field), false);
+  }
+  for (const errors of [[null], ['text'], [{ type: 'FORBIDDEN' }]]) {
+    const { patch, warnings }: RefreshRun = await refresh([
+      graphql({ Metrics: (): object => ({ data: null, errors }) }),
+    ]);
+    assert.deepEqual([patch, warnings], [{}, ['GitHub: GitHub returned an unexpected response.']]);
+  }
+});
+
+const file = (content: Content): { text: string } => ({
   text: typeof content === 'string' ? content : JSON.stringify(content),
 });
 const npmFile: ReturnType<typeof file> = file({ name: '@example/project' });
@@ -741,7 +794,7 @@ test('a registry set by the owner is read without detection, and deps.dev failur
     registryDependents: 8,
   };
   const { patch, calls }: RefreshRun = await refresh([...npmRoutes({ deprecated: 'Use other-pkg' }), metrics()], owned);
-  assert.equal(JSON.parse(String(calls[0]!.options.body)).variables.detect, false);
+  assert.equal(asked(present(calls[0])).variables.detect, false);
   assert.deepEqual([patch.packageDeprecated, patch.packageDeprecationNote], [true, 'Use other-pkg']);
   assert.equal((await refresh([...npmRoutes({ deprecated: '' }), metrics()], owned)).patch.packageDeprecated, false);
   const result: RefreshRun = await refresh(
@@ -751,7 +804,7 @@ test('a registry set by the owner is read without detection, and deps.dev failur
   assert.equal(result.patch.registryDownloads, 321);
   assert.equal(Object.hasOwn(result.patch, 'registryDependents'), false);
   assert.equal(result.warnings.length, 1);
-  assert.match(result.warnings[0]!, /^deps\.dev:/);
+  assert.match(present(result.warnings[0]), /^deps\.dev:/);
 });
 
 const day: number = 86400000;
@@ -780,7 +833,7 @@ test('a package that was never published is asked for once, until its owner refr
   }
   const run = async (repo: Refreshable, options: RefreshOptions = {}): Promise<HostsRun> => {
     const { fetcher, calls }: Stub = stub(routes);
-    return { ...(await createClient('secret', fetcher, missing).refresh(repo, options)), hosts: hostsOf(calls) };
+    return { ...unwrap(await createClient('secret', fetcher, missing).refresh(repo, options)), hosts: hostsOf(calls) };
   };
   assert.deepEqual((await run(target)).hosts.sort(), ['packagist.org', 'registry.npmjs.org']);
   const second: HostsRun = await run(target);
@@ -811,7 +864,7 @@ test('a missing download or dependent count is asked for again after a week', as
         ...npmRoutes(),
         metrics(),
       ]);
-      await createClient('secret', fetcher, missing).refresh(owned);
+      unwrap(await createClient('secret', fetcher, missing).refresh(owned));
       return hostsOf(calls).includes(host);
     };
     assert.deepEqual(
@@ -837,7 +890,7 @@ test('only a 404 is remembered', async (): Promise<void> => {
       [/registry\.npmjs\.org|packagist\.org/, reply],
       metrics({ files: { npm: npmFile, composer: composerFile } }),
     ]);
-    const { warnings }: Refreshed = await createClient('secret', fetcher, missing).refresh(target);
+    const { warnings }: Refreshed = unwrap(await createClient('secret', fetcher, missing).refresh(target));
     assert.equal(warnings.length, 1);
   }
   assert.equal(missing.size, 0);
@@ -853,9 +906,7 @@ test('never sends the token, cookies or redirects to package registries', async 
   for (const host of ['api.github.com', 'registry.npmjs.org', 'api.npmjs.org', 'api.deps.dev', 'packagist.org'])
     assert.ok(hosts.has(host), host);
   for (const call of calls) {
-    if (call.url.startsWith('https://api.github.com/'))
-      assert.equal(call.options.headers!.Authorization, 'Bearer secret');
-    else assert.equal(call.options.headers?.Authorization, undefined);
+    assert.equal(authorization(call), call.url.startsWith('https://api.github.com/') ? 'Bearer secret' : null);
     assert.equal(call.options.credentials, 'omit');
     assert.equal(call.options.redirect, 'error');
   }
@@ -869,18 +920,24 @@ interface ImportRun {
   project: Repo;
   missing: Map<string, number>;
 }
-// An import by username of example's public repositories `names`. `files` holds the public files by '{repository}/{file}'.
+// An import by username of example's public repositories `names`. `files` holds the public files by
+// '{repository}/{file}'.
 async function importPublic(
   names: string[],
-  files: Record<string, unknown>,
+  files: Record<string, Content>,
   routes: Route[],
-  saved: readonly RepoInput[] = [],
+  saved: readonly (RepoInput & Slug)[] = [],
   missing: Map<string, number> = new Map(),
 ): Promise<ImportRun> {
   let repos: Repo[] = saved.map(normalizeRepo);
   const store: Pick<Store, 'all' | 'update'> = {
-    all: async (): Promise<Repo[]> => repos,
-    update: async (change: (repos: readonly Repo[]) => Repo[]): Promise<Repo[]> => (repos = change(repos)),
+    all: async (): Promise<Result<Repo[]>> => ok(repos),
+    async update(change: (repos: readonly Repo[]) => Repo[] | Failed): Promise<Result<Repo[]>> {
+      const next: Repo[] | Failed = change(repos);
+      if (!Array.isArray(next)) return next;
+      repos = next;
+      return ok(repos);
+    },
   };
   const reports: string[] = [];
   const { fetcher, calls }: Stub = stub([
@@ -903,7 +960,7 @@ async function importPublic(
     [
       /^https:\/\/raw\.githubusercontent\.com\/example\/[\w-]+\/HEAD\/(package|composer)\.json$/,
       ({ url }: Call): Response => {
-        const content: unknown =
+        const content: Content | undefined =
           files[url.slice('https://raw.githubusercontent.com/example/'.length).replace('/HEAD/', '/')];
         return content === undefined
           ? response('404: Not Found', 404)
@@ -913,15 +970,17 @@ async function importPublic(
       },
     ],
   ]);
-  const summary: ImportResult = await createClient('', fetcher, missing, ({ step, done, total }: Progress): number =>
-    reports.push(step + ' ' + done + '/' + total),
-  ).importPublic(store, 'example');
+  const summary: ImportResult = unwrap(
+    await createClient('', fetcher, missing, ({ step, done, total }: Progress): number =>
+      reports.push(step + ' ' + done + '/' + total),
+    ).importPublic(store, 'example'),
+  );
   return {
     summary,
     calls,
     reports,
     repos,
-    project: repos.find((repo: Repo): boolean => repo.name === 'project')!,
+    project: present(repos.find((repo: Repo): boolean => repo.name === 'project')),
     missing,
   };
 }
@@ -961,11 +1020,8 @@ test('an import by username finds npm and Packagist packages, without a token, c
     ['packagist', 'example/project', 55],
   );
   for (const { calls } of [npm, packagist])
-    for (const { options } of calls)
-      assert.deepEqual(
-        [options.headers?.Authorization, options.credentials, options.redirect],
-        [undefined, 'omit', 'error'],
-      );
+    for (const call of calls)
+      assert.deepEqual([authorization(call), call.options.credentials, call.options.redirect], [null, 'omit', 'error']);
   assert.deepEqual(npm.reports, [
     'Reading the list of repositories 0/0',
     'Looking for packages 0/2',
@@ -976,7 +1032,7 @@ test('an import by username finds npm and Packagist packages, without a token, c
 });
 
 test('an import by username accepts only packages that link back, and survives broken files', async (): Promise<void> => {
-  for (const [content, routes] of [
+  const cases: [content: Content, routes: Route[]][] = [
     [{ name: '@example/project' }, npmRoutes({ repository: 'https://github.com/someone-else/project' })],
     [{ name: '@example/project', private: true }, []],
     ['{not json', []],
@@ -984,7 +1040,8 @@ test('an import by username accepts only packages that link back, and survives b
     ['null', []],
     [{ name: ['x'] }, []],
     ['[1]', []],
-  ] as [unknown, Route[]][]) {
+  ];
+  for (const [content, routes] of cases) {
     const { summary, project }: ImportRun = await importPublic(
       ['project'],
       { 'project/package.json': content },
@@ -995,7 +1052,7 @@ test('an import by username accepts only packages that link back, and survives b
 });
 
 test('an import by username updates the numbers of known packages and does not look for others', async (): Promise<void> => {
-  const saved: RepoInput[] = [
+  const saved: (RepoInput & Slug)[] = [
     {
       owner: 'example',
       name: 'project',
@@ -1046,67 +1103,75 @@ test('a limit stops the search for packages, keeps what was found and starts wit
 });
 
 // verify() is the smallest GraphQL request, so it drives the transport tests.
-const verify = (reply: () => Response): Promise<string> =>
+const verify = (reply: () => Response): Promise<Result<string>> =>
   createClient('secret', async (): Promise<Response> => reply()).verify();
-const rejects = async (reply: () => Response, message: RegExp, rateLimited: boolean): Promise<void> =>
-  assert.rejects(
-    (): Promise<string> => verify(reply),
-    (error: Error & { rateLimited?: boolean }): boolean =>
-      message.test(error.message) && !!error.rateLimited === rateLimited,
-  );
+const rejects = async (reply: () => Response, message: RegExp, kind: Failure['kind']): Promise<void> => {
+  failsAs(await verify(reply), kind, message);
+};
 
 test('GraphQL requests post the query and send the token only to api.github.com', async (): Promise<void> => {
   const { fetcher, calls }: Stub = stub([
     [/^https:\/\/api\.github\.com\/graphql$/, { data: { viewer: { login: 'example' } } }],
   ]);
-  assert.equal(await createClient('secret', fetcher).verify(), 'example');
+  assert.equal(unwrap(await createClient('secret', fetcher).verify()), 'example');
   assert.equal(calls.length, 1);
-  const { url, options }: Call = calls[0]!;
+  const call: Call = present(calls[0]);
+  const { url, options }: Call = call;
   assert.equal(new URL(url).origin, 'https://api.github.com');
   assert.deepEqual(
     [options.method, options.credentials, options.redirect, options.cache],
     ['POST', 'omit', 'error', 'no-store'],
   );
-  assert.equal(options.headers!.Authorization, 'Bearer secret');
-  assert.match(JSON.parse(String(options.body)).query, /viewer \{ login \}/);
+  assert.equal(authorization(call), 'Bearer secret');
+  assert.match(asked(call).query, /viewer \{ login \}/);
 });
 
 test('rate limits are recognized in every form GitHub reports them', async (): Promise<void> => {
-  await rejects((): Response => response({}, 429), /rate limit/, true);
-  await rejects((): Response => response({}, 403, { 'Retry-After': '60' }), /rate limits blocked/, true);
-  await rejects((): Response => response({}, 403, { 'X-RateLimit-Remaining': '0' }), /rate limits blocked/, true);
+  await rejects((): Response => response({}, 429), /rate limit/, 'limited');
+  await rejects((): Response => response({}, 403, { 'Retry-After': '60' }), /rate limits blocked/, 'limited');
+  await rejects((): Response => response({}, 403, { 'X-RateLimit-Remaining': '0' }), /rate limits blocked/, 'limited');
   // GraphQL reports limits with HTTP 200.
   await rejects(
     (): Response => response({ errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }] }),
     /rate limit/,
-    true,
+    'limited',
   );
-  await rejects((): Response => response({ errors: [{ type: 'RATE_LIMIT', message: 'x' }] }), /rate limit/, true);
+  await rejects((): Response => response({ errors: [{ type: 'RATE_LIMIT', message: 'x' }] }), /rate limit/, 'limited');
   await rejects(
     (): Response => response({ errors: [{ message: 'x' }] }, 200, { 'X-RateLimit-Remaining': '0' }),
     /rate limit/,
-    true,
+    'limited',
   );
-  await rejects((): Response => response({ message: 'You have exceeded a secondary rate limit.' }), /rate limit/, true);
+  await rejects(
+    (): Response => response({ message: 'You have exceeded a secondary rate limit.' }),
+    /rate limit/,
+    'limited',
+  );
   // The last allowed request still succeeds, and a plain 403 is not a rate limit.
   assert.equal(
-    await verify(
-      (): Response => response({ data: { viewer: { login: 'example' } } }, 200, { 'X-RateLimit-Remaining': '0' }),
+    unwrap(
+      await verify(
+        (): Response => response({ data: { viewer: { login: 'example' } } }, 200, { 'X-RateLimit-Remaining': '0' }),
+      ),
     ),
     'example',
   );
-  await rejects((): Response => response({}, 403, { 'X-RateLimit-Remaining': '10' }), /permissions/, false);
+  await rejects((): Response => response({}, 403, { 'X-RateLimit-Remaining': '10' }), /permissions/, 'other');
 });
 
 test('failed requests give a readable message', async (): Promise<void> => {
-  await rejects((): Response => response({ message: 'Bad credentials' }, 401), /token is invalid/, false);
+  await rejects((): Response => response({ message: 'Bad credentials' }, 401), /token is invalid/, 'other');
   for (const status of [502, 504])
-    await rejects((): Response => new Response('<html>Unicorn</html>', { status }), /could not finish/, false);
-  await rejects((): Response => new Response('<html>not json</html>', { status: 200 }), /unexpected response/, false);
+    await rejects((): Response => new Response('<html>Unicorn</html>', { status }), /could not finish/, 'other');
+  await rejects(
+    (): Response => new Response('<html>not json</html>', { status: 200 }),
+    /unexpected response/,
+    'invalid',
+  );
   await rejects(
     (): Response => response({ errors: [{ message: 'Something broke' }], data: null }),
     /Something broke/,
-    false,
+    'other',
   );
 });
 
