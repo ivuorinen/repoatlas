@@ -50,8 +50,8 @@ export interface Progress {
 export type Report = (progress: Progress) => void;
 // Which repositories a job read the metrics of, by id, which of them it could not read completely, and why.
 export interface Reading {
-  asked: string[];
-  failed: string[];
+  asked: readonly core.RepoId[];
+  failed: readonly core.RepoId[];
   reason: string;
 }
 type Metadata = NonNullable<queries.Lookup['repository']>;
@@ -108,7 +108,7 @@ interface ListSummary {
   restored: number;
 }
 interface SavedList {
-  saved: core.Repo[];
+  saved: core.Portfolio;
   summary: ListSummary;
 }
 interface Answer<Data> {
@@ -146,16 +146,15 @@ export interface Refreshed {
   rateLimited: boolean;
 }
 export type OpenedKind = 'issues' | 'pulls';
-export type Refreshable = core.Slug & Patch;
 type Changeable = Pick<Store, 'update'>;
 type Readable = Pick<Store, 'all' | 'update'>;
 export interface GitHubClient {
   verify(): Promise<Result<string>>;
-  refresh(repo: Refreshable, options?: RefreshOptions): Promise<Result<Refreshed>>;
+  refresh(repo: core.Repo, options?: RefreshOptions): Promise<Result<Refreshed>>;
   refreshMany(store: Changeable, repos: readonly core.Repo[], options: RefreshOptions): Promise<Result<BatchResult>>;
   syncOwned(store: Readable, account: string, options?: RefreshOptions): Promise<Result<SyncResult>>;
   importPublic(store: Readable, username: string): Promise<Result<ImportResult>>;
-  opened(repo: Refreshable, kind: OpenedKind, now?: number): Promise<Result<core.OpenedWork>>;
+  opened(repo: core.Repo, kind: OpenedKind, now?: number): Promise<Result<core.OpenedWork>>;
 }
 
 const denied = (error: ApiError): boolean => error.type === 'FORBIDDEN' && /not accessible by/i.test(error.message);
@@ -184,7 +183,7 @@ function apiError({ type, message, path }: core.Unchecked<ApiError>): ApiError |
 
 // GitHub answers a query in the form of its schema, and gql.tada derives `Data` from the same schema. So this is the
 // one answer whose fields are not checked one by one here; those of a repository are, in metadata() and
-// core.normalizeRepo().
+// core.Repository.parse().
 const follows = <Data>(value: JsonValue | Data | undefined): value is Data =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -212,7 +211,7 @@ function metadata(node: Metadata): Result<Listed> {
     mirror: !!node.mirrorUrl,
     license: licenseOf(node.licenseInfo?.spdxId ?? ''),
     topics: (node.repositoryTopics.nodes ?? []).flatMap((item: TopicNode): string[] => (item ? [item.topic.name] : [])),
-    lastPush: node.pushedAt ?? '',
+    lastPush: core.dateOf(node.pushedAt),
     forks: node.forkCount,
     description: node.description ?? '',
     language: node.primaryLanguage?.name ?? '',
@@ -236,7 +235,7 @@ function publicMetadata(repo: PublicRepo): Result<Listed> {
     mirror: !!repo.mirror_url,
     license: licenseOf(core.isObject(license) ? core.textOf(license.spdx_id) : ''),
     topics: core.textsOf(repo.topics),
-    lastPush: core.textOf(repo.pushed_at),
+    lastPush: core.dateOf(repo.pushed_at),
     forks: core.cleanNumber(repo.forks_count),
     description: core.textOf(repo.description),
     language: core.textOf(repo.language),
@@ -303,54 +302,65 @@ async function saveList(
   store: Changeable,
   remote: Listed[],
   owner: string,
-  before: core.Repo[],
-  verified: Map<string, Listed | null> = new Map(),
+  before: core.Portfolio,
+  verified: Map<core.RepoId, Listed | null> = new Map(),
   keep: Keep = (_repo: core.Repo, _reason: string): void => {},
 ): Promise<Result<SavedList>> {
   const listed: Finder = finder(remote);
   const summary: ListSummary = { added: 0, refreshed: 0, unavailable: 0, restored: 0 };
-  const merge = (previous: core.Repo | null, item: Listed): core.Repo => {
+  const merge = (previous: core.Repo | undefined, item: Listed): Result<core.Repository> => {
     if (previous?.unavailable) summary.restored++;
     // A total that changed says nothing about whose star it was.
     const unknown: Patch = item.stars != null && item.stars !== previous?.stars ? { ownerStarred: null } : {};
-    return core.normalizeRepo({ ...previous, ...item, ...unknown, syncOwner: owner, unavailable: false });
+    return core.Repository.parse({ ...previous, ...item, ...unknown, syncOwner: owner, unavailable: false });
   };
-  const saved: Result<core.Repo[]> = await store.update((current: readonly core.Repo[]): core.Repo[] => {
-    const next: core.Repo[] = [...current];
+  const saved: Result<core.Portfolio> = await store.update((current: core.Portfolio): Result<core.Portfolio> => {
+    const next: core.Repository[] = [...current.repositories];
     const used: Set<number> = new Set();
-    for (const [index, repo] of current.entries()) {
+    const put = (index: number, repo: core.Repo | undefined, match: Listed): Result<core.Repository> => {
+      const merged: Result<core.Repository> = merge(repo, match);
+      if (merged.ok) next[index] = merged.value;
+      return merged;
+    };
+    for (const [index, repo] of current.data.entries()) {
       const match: Listed | undefined = listed(repo);
       if (!match) continue;
       used.add(match.githubId);
-      next[index] = merge(repo, match);
+      const merged: Result<core.Repository> = put(index, repo, match);
+      if (!merged.ok) return merged;
       summary.refreshed++;
     }
     // After the listed ones, so that a second entry for one of them is noticed.
-    for (const [index, repo] of current.entries()) {
+    for (const [index, repository] of current.repositories.entries()) {
+      const { data: repo }: core.Repository = repository;
       const match: Listed | null | undefined = verified.get(repo.id);
       if (match === undefined) continue;
       if (!match) {
-        next[index] = { ...repo, syncOwner: owner, unavailable: true };
+        next[index] = repository.with({ syncOwner: owner, unavailable: true });
         if (!repo.unavailable) summary.unavailable++;
       } else if (
-        next.some((item: core.Repo, other: number): boolean => other !== index && item.githubId === match.githubId)
+        next.some(
+          ({ data }: core.Repository, other: number): boolean => other !== index && data.githubId === match.githubId,
+        )
       ) {
         // GraphQL follows renames, so an old name can lead to a repository that has its own entry.
         keep(repo, 'renamed to ' + core.repoKey(match) + ', which is already in the portfolio; entry retained.');
       } else if (match.owner.toLowerCase() === owner) {
         used.add(match.githubId);
-        next[index] = merge(repo, match);
+        const merged: Result<core.Repository> = put(index, repo, match);
+        if (!merged.ok) return merged;
         summary.refreshed++;
       } else keep(repo, 'repository ownership changed; entry retained.');
     }
     // One that had an entry when the sync began but has none now was removed by the user meanwhile, so it is not new.
-    const known: Set<Listed | undefined> = new Set(before.map(listed));
+    const known: Set<Listed | undefined> = new Set(before.data.map(listed));
     for (const repo of remote)
       if (!used.has(repo.githubId) && !known.has(repo)) {
-        next.push(merge(null, repo));
+        const added: Result<core.Repository> = put(next.length, undefined, repo);
+        if (!added.ok) return added;
         summary.added++;
       }
-    return next;
+    return core.Portfolio.of(next);
   });
   return saved.ok ? ok({ saved: saved.value, summary }) : saved;
 }
@@ -390,15 +400,12 @@ export async function decide(
 ): Promise<Result<number>> {
   report({ step: 'Updating decisions', done: 0, total: 0 });
   let changed: number = 0;
-  const saved: Result<core.Repo[]> = await store.update((repos: readonly core.Repo[]): core.Repo[] => {
-    const context: core.PortfolioContext = core.portfolioContext(repos);
-    const now: number = Date.now();
-    return repos.map((repo: core.Repo): core.Repo => {
-      if (!included(repo)) return repo;
-      const updated: core.Repo = core.reconcileDecision(repo, now, context);
-      if (repo.decision && repo.decision !== updated.decision) changed++;
-      return updated;
-    });
+  const saved: Result<core.Portfolio> = await store.update((portfolio: core.Portfolio): Result<core.Portfolio> => {
+    const next: core.Portfolio = portfolio.reconcile(Date.now(), included);
+    changed = portfolio.data.filter(
+      (repo: core.Repo, index: number): boolean => !!repo.decision && repo.decision !== next.data[index]?.decision,
+    ).length;
+    return ok(next);
   });
   return saved.ok ? ok(changed) : saved;
 }
@@ -599,20 +606,20 @@ export function createClient(
     if (!list.ok) return list;
     const remote: Listed[] = list.value;
     const listed: Finder = finder(remote);
-    const known: Result<core.Repo[]> = await store.all();
+    const known: Result<core.Portfolio> = await store.all();
     if (!known.ok) return known;
-    const before: core.Repo[] = known.value;
+    const before: core.Portfolio = known.value;
     // Verify missing entries individually. NOT_FOUND can also mean lost access, so retain their data for recovery.
     // An entry that is already unavailable is not asked for again: it comes back through the list.
-    const absent: core.Repo[] = before.filter(
+    const absent: core.Repo[] = before.data.filter(
       (repo: core.Repo): boolean =>
         !listed(repo) &&
         !repo.unavailable &&
         !repo.id.startsWith('demo-') &&
         (repo.syncOwner === owner || repo.owner.toLowerCase() === owner),
     );
-    const verified: Map<string, Listed | null> = new Map();
-    const unverified: Set<string> = new Set();
+    const verified: Map<core.RepoId, Listed | null> = new Map();
+    const unverified: Set<core.RepoId> = new Set();
     const keep = (repo: core.Repo, reason: string): void => {
       unverified.add(repo.id);
       warnings.push(core.repoKey(repo) + ': ' + reason);
@@ -643,7 +650,7 @@ export function createClient(
 
     // 3. Refresh a bounded, oldest-first batch so large portfolios can catch up across syncs.
     const now: number = Date.now();
-    const candidates: core.Repo[] = saved
+    const candidates: core.Repo[] = saved.data
       .filter(
         (repo: core.Repo): boolean =>
           included(repo) &&
@@ -677,7 +684,7 @@ export function createClient(
     if (!name) return fail('invalid', 'Enter a GitHub username, such as octocat.');
     const owner: string = name.toLowerCase();
     report({ step: 'Reading the list of repositories', done: 0, total: 0 });
-    const before: Result<core.Repo[]> = await store.all();
+    const before: Result<core.Portfolio> = await store.all();
     if (!before.ok) return before;
     const list: Result<Listed[]> = await listPublic(name);
     if (!list.ok) return list;
@@ -685,7 +692,7 @@ export function createClient(
     if (!merged.ok) return merged;
     // Those most likely to have a package first, because a limit can stop this.
     const later = (repo: core.Repo): number => Number(repo.fork) + 2 * Number(repo.archived);
-    const repos: core.Repo[] = merged.value.saved
+    const repos: core.Repo[] = merged.value.saved.data
       .filter(finder(list.value))
       .sort((a: core.Repo, b: core.Repo): number => later(a) - later(b));
     const packages: Result<PackageSearch> = await findPackages(store, repos);
@@ -705,8 +712,7 @@ export function createClient(
     const registries: Registries = createRegistries(fetcher, missing);
     const result: PackageSearch = { packages: 0, unchecked: repos.length, limited: false };
     const read = async (repo: core.Repo): Promise<Result<PackageMetrics | DetectedPackage | null>> => {
-      if (repo.registry !== 'none')
-        return repo.packageName ? await registries.known(repo.registry, repo.packageName, (): void => {}) : ok(null);
+      if (repo.registry !== 'none') return await registries.known(repo.registry, repo.packageName, (): void => {});
       const files: Result<Manifests> = await registries.manifests(repo);
       return files.ok ? await registries.detect(repo, files.value, (): void => {}) : files;
     };
@@ -722,8 +728,8 @@ export function createClient(
         result.unchecked--;
         const found: PackageMetrics | DetectedPackage | null = answer.value;
         if (!found) return ok(!result.limited);
-        const saved: Result<core.Repo[]> = await store.update((current: readonly core.Repo[]): core.Repo[] =>
-          core.applyMetrics(current, repo, found),
+        const saved: Result<core.Portfolio> = await store.update(
+          (current: core.Portfolio): Result<core.Portfolio> => ok(current.measure(repo, found)),
         );
         if (!saved.ok) return saved;
         if (repo.registry === 'none') result.packages++;
@@ -765,8 +771,8 @@ export function createClient(
     options: RefreshOptions,
   ): Promise<Result<BatchResult>> {
     const result: BatchCounts = { updated: 0, warned: 0, rateLimited: false };
-    const asked: string[] = repos.map((repo: core.Repo): string => repo.id);
-    const failed: Set<string> = new Set(asked); // Until it was read, so that what a rate limit leaves out counts, too.
+    const asked: core.RepoId[] = repos.map((repo: core.Repo): core.RepoId => repo.id);
+    const failed: Set<core.RepoId> = new Set(asked); // Until it was read, so that what a rate limit leaves out counts, too.
     const lacking: Set<string> = new Set();
     let warning: string = '';
     const read: Result<void> = await each(
@@ -776,8 +782,9 @@ export function createClient(
         const answer: Result<Refreshed> = await refresh(repo, options);
         if (!answer.ok) return answer;
         const { patch, warnings, permissions, rateLimited }: Refreshed = answer.value;
-        const saved: Result<core.Repo[]> = await store.update((current: readonly core.Repo[]): core.Repo[] =>
-          core.applyMetrics(current, repo, { ...patch, metricsAttemptedAt: new Date().toISOString() }),
+        const saved: Result<core.Portfolio> = await store.update(
+          (current: core.Portfolio): Result<core.Portfolio> =>
+            ok(current.measure(repo, { ...patch, metricsAttemptedAt: core.timestamp(Date.now()) })),
         );
         if (!saved.ok) return saved;
         if (Object.keys(patch).length) result.updated++;
@@ -799,9 +806,8 @@ export function createClient(
     return ok({ ...result, asked, failed: [...failed], reason: reasons.join(' ') || warning });
   }
 
-  async function refresh(repo: Refreshable, options: RefreshOptions = {}): Promise<Result<Refreshed>> {
-    const slug: core.Slug | null = core.parseRepo(repo.owner + '/' + repo.name);
-    if (!slug) return fail('invalid', 'Invalid GitHub identifier.');
+  async function refresh(repo: core.Repo, options: RefreshOptions = {}): Promise<Result<Refreshed>> {
+    const slug: core.Slug = { owner: repo.owner, name: repo.name };
     if (!token) return fail('disconnected', 'Connect a GitHub token to read metrics.');
     const base: string = '/repos/' + encodeURIComponent(slug.owner) + '/' + encodeURIComponent(slug.name);
     const patch: Patch = {};
@@ -825,10 +831,9 @@ export function createClient(
       else note(label, fields);
     };
     const registries: Registries = createRegistries(fetcher, missing, options.again);
-    const registryName: core.Registry = repo.registry ?? 'none';
     const answer: Result<Answer<queries.Metrics>> = await graphql(queries.metrics, {
       ...slug,
-      detect: registryName === 'none',
+      detect: repo.registry === 'none',
     });
     if (!answer.ok) {
       note('GitHub', answer);
@@ -894,7 +899,7 @@ export function createClient(
       const commits: core.Commit[] | null = complete(target && 'history' in target ? target.history.nodes : null);
       return commits ? ok({ defaultBranch: name, ...core.commitDates(commits) }) : incomplete;
     });
-    const branch: string = patch.defaultBranch || repo.defaultBranch || '';
+    const branch: string = patch.defaultBranch || repo.defaultBranch;
     const tasks: Promise<void>[] = [
       collect('External issues', async (): Promise<Result<Patch>> => {
         const first: Result<queries.Group<'issues'>> = group('issues', 'Issues');
@@ -929,16 +934,13 @@ export function createClient(
           return fail('other', 'a release has more than 100 assets, so its downloads cannot be counted.');
         return ok({
           releaseDownloads: core.releaseDownloads(items.value),
-          releases: items.value.map(
-            (item: ReleaseNode): core.Release => ({
-              tag: item.tagName,
-              date: item.publishedAt ?? '',
-              prerelease: item.isPrerelease,
-              downloads: core.releaseDownloads([item]),
-            }),
-          ),
+          releases: items.value.flatMap((item: ReleaseNode): core.Release[] => {
+            const date: core.Timestamp | '' = core.dateOf(item.publishedAt);
+            const downloads: number = core.releaseDownloads([item]);
+            return date ? [{ tag: item.tagName, date, prerelease: item.isPrerelease, downloads }] : [];
+          }),
           lastRelease: latestRelease?.tagName ?? '',
-          lastReleaseDate: latestRelease?.publishedAt ?? '',
+          lastReleaseDate: core.dateOf(latestRelease?.publishedAt),
           commitsSinceRelease: latestRelease?.tag?.compare?.aheadBy ?? null,
         });
       }),
@@ -955,11 +957,11 @@ export function createClient(
           if (!answer.ok) return answer;
           const { workflow_runs: listed }: Runs = await body(answer.value);
           const runs: core.WorkflowRun[] | null = complete(core.objectsOf(listed)?.map(workflowRun));
-          return runs ? ok({ ciStatus: core.ciSummary(runs), ciRefreshed: new Date().toISOString() }) : unexpected;
+          return runs ? ok({ ciStatus: core.ciSummary(runs), ciRefreshed: core.timestamp(Date.now()) }) : unexpected;
         }),
       );
     }
-    if (registryName === 'none') {
+    if (repo.registry === 'none') {
       tasks.push(
         collect('Registry detection', async (): Promise<Result<Patch>> => {
           const files: Result<queries.Group<'files'>> = group('files', 'Contents');
@@ -974,12 +976,12 @@ export function createClient(
           return found.ok ? ok(found.value ?? {}) : found;
         }),
       );
-    } else if (repo.packageName) {
-      const name: string = repo.packageName;
+    } else {
+      const { registry, packageName }: core.PublishedPackage = repo;
       tasks.push(
         collect(
-          registryName === 'npm' ? 'npm' : 'Packagist',
-          (): Promise<Result<Patch>> => registries.known(registryName, name, warn),
+          registry === 'npm' ? 'npm' : 'Packagist',
+          (): Promise<Result<Patch>> => registries.known(registry, packageName, warn),
         ),
       );
     }
@@ -991,7 +993,7 @@ export function createClient(
           if (!alerts.ok) return alerts;
           return ok({
             dependabotOpen: alerts.value.length,
-            securityRefreshed: new Date().toISOString(),
+            securityRefreshed: core.timestamp(Date.now()),
             severeAlerts: alerts.value.filter((alert: Alert): boolean =>
               ['high', 'critical'].includes(severityOf(alert)),
             ).length,
@@ -1000,17 +1002,13 @@ export function createClient(
       );
     }
     await Promise.all(tasks);
-    if (Object.keys(patch).length) patch.refreshed = new Date().toISOString();
+    if (Object.keys(patch).length) Object.assign(patch, { refreshed: core.timestamp(Date.now()) });
     return refreshed();
   }
 
   // When the issues or PRs of the last weeks were opened, and by whom. Reads the newest first, until the weeks are
   // complete or the limit of a list is reached.
-  async function opened(
-    repo: Refreshable,
-    kind: OpenedKind,
-    now: number = Date.now(),
-  ): Promise<Result<core.OpenedWork>> {
+  async function opened(repo: core.Repo, kind: OpenedKind, now: number = Date.now()): Promise<Result<core.OpenedWork>> {
     if (!token) return fail('disconnected', 'Connect a GitHub token first.');
     const [document, permission]: [OpenedQuery, string] =
       kind === 'issues' ? [queries.issuesOpened, 'Issues'] : [queries.pullsOpened, 'Pull requests'];

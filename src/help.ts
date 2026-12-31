@@ -94,7 +94,7 @@ export const helpLink = (topic: Topic | Part, text: string): string => '<a href=
 
 const texts = (n: core.Limits): Record<Topic, string> => ({
   'registry-downloads':
-    'Downloads of the npm or Packagist package over the last 30 days. Automatic builds count, too. The repository’s page shows them week by week, with its releases.',
+    'Downloads of the npm or Packagist package over the last 30 days. There are none without a registry. Automatic builds count, too. The repository’s page shows them week by week, with its releases.',
   'package-status':
     'Whether the publisher has marked the npm package as deprecated or the Packagist package as abandoned, with their message or the replacement they name.',
   'release-downloads':
@@ -152,7 +152,7 @@ const texts = (n: core.Limits): Record<Topic, string> => ({
   'significant-release':
     'The last release that mattered to users. Only you enter it. The list shows it instead of the latest release.',
   package:
-    'The package on npm or Packagist. While there is none, a refresh looks for it in <code>package.json</code> and <code>composer.json</code>, and accepts it only when the registry links back to this repository. A name that the registry does not know is asked for again only when you refresh this repository by itself.',
+    'The package on npm or Packagist. While there is none, a refresh looks for it in <code>package.json</code> and <code>composer.json</code>, and accepts it only when the registry links back to this repository. A name that the registry does not know is asked for again only when you refresh this repository by itself. When you choose <b>No registry</b>, the name and the numbers of the package are removed.',
   topics: 'The topics set on GitHub, at most 20.',
   license: 'The license that GitHub recognizes in the repository.',
   'default-branch': 'The branch that commits, releases and CI are compared with.',

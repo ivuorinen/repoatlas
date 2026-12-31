@@ -8,34 +8,27 @@ import {
   type Connection,
   type ImportResult,
   type OpenedKind,
-  type Refreshable,
   type Refreshed,
   type RefreshOptions,
   type Progress,
 } from '../src/github.ts';
 import type { Group, Metrics } from '../src/queries.ts';
-import { ok, type Failed, type Failure, type Result } from '../src/result.ts';
+import { ok, type Failure, type Result } from '../src/result.ts';
 import type { Store } from '../src/store.ts';
-import {
-  normalizeRepo,
-  type DatedItem,
-  type OpenedWork,
-  type Repo,
-  type RepoInput,
-  type Slug,
-  type WorkflowRun,
-  type ReleaseFile,
-} from '../src/core.ts';
+import type { DatedItem, OpenedWork, Portfolio, Repo, WorkflowRun, ReleaseFile } from '../src/core.ts';
 import {
   asked,
   authorization,
   failsAs,
+  portfolio,
   present,
+  repository,
   response,
   unwrap,
   type Asked,
   type Call,
   type Content,
+  type Fields,
 } from './support.ts';
 
 interface Stub {
@@ -150,15 +143,11 @@ const metrics = (groups: Partial<Metrics> = {}, errors: ApiError[] = [], more: R
     },
     ...more,
   });
-const refresh = async (
-  routes: Route[],
-  repo: Refreshable = target,
-  options: RefreshOptions = {},
-): Promise<RefreshRun> => {
+const refresh = async (routes: Route[], fields: Fields = target, options: RefreshOptions = {}): Promise<RefreshRun> => {
   const { fetcher, calls }: Stub = stub(routes);
-  return { ...unwrap(await createClient('secret', fetcher).refresh(repo, options)), calls };
+  return { ...unwrap(await createClient('secret', fetcher).refresh(repository(fields).data, options)), calls };
 };
-const target: Refreshable = { owner: 'example', name: 'project', registry: 'none' };
+const target: Fields = { owner: 'example', name: 'project', registry: 'none' };
 const human: Item = { authorAssociation: 'NONE', author: { __typename: 'User', login: 'someone' } };
 const bot: Item = { authorAssociation: 'NONE', author: { __typename: 'Bot', login: 'dependabot' } };
 const release = (
@@ -220,18 +209,14 @@ test('issues and PRs are counted separately for people inside, people outside an
   ]);
   assert.deepEqual([patch.internalIssues, patch.openIssues, patch.botIssues], [3, 1, 1]);
   assert.deepEqual([patch.internalPrs, patch.openPrs, patch.botPrs], [1, 1, 2]);
-  const saved: Repo = normalizeRepo({ ...target, ...patch });
+  const saved: Repo = repository({ ...target, ...patch }).data;
   assert.deepEqual([saved.internalIssues, saved.internalPrs], [3, 1]);
 });
 
-const open = async (
-  replies: Replies,
-  repo: Partial<Refreshable> = {},
-  kind: OpenedKind = 'issues',
-): Promise<Result<OpenedRun>> => {
+const open = async (replies: Replies, fields: Fields = {}, kind: OpenedKind = 'issues'): Promise<Result<OpenedRun>> => {
   const { fetcher, calls }: Stub = stub([graphql(replies)]);
   const run: Result<OpenedWork> = await createClient('secret', fetcher).opened(
-    { ...target, ...repo },
+    repository({ ...target, ...fields }).data,
     kind,
     Date.parse('2026-12-30T12:00:00Z'),
   );
@@ -314,7 +299,11 @@ test('opened issues of another repository, without permission or incomplete are 
   ];
   for (const answer of incomplete) failsAs(await open({ IssuesOpened: answer }), 'invalid', /incomplete list/);
   const { fetcher, calls }: Stub = stub([]);
-  failsAs(await createClient('', fetcher).opened(target, 'issues'), 'disconnected', /Connect a GitHub token/);
+  failsAs(
+    await createClient('', fetcher).opened(repository(target).data, 'issues'),
+    'disconnected',
+    /Connect a GitHub token/,
+  );
   assert.equal(calls.length, 0);
 });
 
@@ -371,7 +360,7 @@ test('the latest release, its age in commits and all downloads are recorded', as
     [patch.lastRelease, patch.lastReleaseDate, patch.commitsSinceRelease, patch.releaseDownloads],
     ['v2', '2026-01-01T00:00:00Z', 4, 10],
   );
-  assert.deepEqual(normalizeRepo({ ...target, ...patch }).releases, [
+  assert.deepEqual(repository({ ...target, ...patch }).data.releases, [
     { tag: 'v2', date: '2026-01-01T00:00:00Z', prerelease: false, downloads: 2 },
     { tag: 'v1-rc', date: '2025-01-01T00:00:00Z', prerelease: true, downloads: 8 },
   ]);
@@ -530,7 +519,7 @@ test('a missing repository, a reused name and a failed request write nothing', a
   const limited: RefreshRun = await refresh([[/graphql$/, (): Response => response({}, 429)]]);
   assert.deepEqual([limited.patch, limited.rateLimited, limited.warnings.length], [{}, true, 1]);
   const { fetcher, calls }: Stub = stub([]);
-  failsAs(await createClient('', fetcher).refresh(target), 'disconnected', /Connect a GitHub token/);
+  failsAs(await createClient('', fetcher).refresh(repository(target).data), 'disconnected', /Connect a GitHub token/);
   assert.equal(calls.length, 0);
 });
 
@@ -786,7 +775,7 @@ test('when both registries verify, more downloads win and npm wins a tie', async
 });
 
 test('a registry set by the owner is read without detection, and deps.dev failures keep the previous count', async (): Promise<void> => {
-  const owned: Refreshable = {
+  const owned: Fields = {
     owner: 'example',
     name: 'project',
     registry: 'npm',
@@ -831,15 +820,18 @@ test('a package that was never published is asked for once, until its owner refr
   interface HostsRun extends Refreshed {
     hosts: string[];
   }
-  const run = async (repo: Refreshable, options: RefreshOptions = {}): Promise<HostsRun> => {
+  const run = async (fields: Fields, options: RefreshOptions = {}): Promise<HostsRun> => {
     const { fetcher, calls }: Stub = stub(routes);
-    return { ...unwrap(await createClient('secret', fetcher, missing).refresh(repo, options)), hosts: hostsOf(calls) };
+    return {
+      ...unwrap(await createClient('secret', fetcher, missing).refresh(repository(fields).data, options)),
+      hosts: hostsOf(calls),
+    };
   };
   assert.deepEqual((await run(target)).hosts.sort(), ['packagist.org', 'registry.npmjs.org']);
   const second: HostsRun = await run(target);
   assert.deepEqual([second.hosts, second.warnings], [[], []]);
   // Named by the owner: still an error to show, but not a request.
-  const named: Refreshable = { ...target, registry: 'npm', packageName: '@example/project' };
+  const named: Fields = { ...target, registry: 'npm', packageName: '@example/project' };
   const known: HostsRun = await run(named);
   assert.deepEqual([known.hosts, known.warnings], [[], ['npm: package not found.']]);
   assert.deepEqual(
@@ -854,7 +846,7 @@ test('a package that was never published is asked for once, until its owner refr
 });
 
 test('a missing download or dependent count is asked for again after a week', async (): Promise<void> => {
-  const owned: Refreshable = { ...target, registry: 'npm', packageName: '@example/project' };
+  const owned: Fields = { ...target, registry: 'npm', packageName: '@example/project' };
   for (const host of ['api.deps.dev', 'api.npmjs.org']) {
     const missing: Map<string, number> = new Map();
     const asked = async (age?: number): Promise<boolean> => {
@@ -864,7 +856,7 @@ test('a missing download or dependent count is asked for again after a week', as
         ...npmRoutes(),
         metrics(),
       ]);
-      unwrap(await createClient('secret', fetcher, missing).refresh(owned));
+      unwrap(await createClient('secret', fetcher, missing).refresh(repository(owned).data));
       return hostsOf(calls).includes(host);
     };
     assert.deepEqual(
@@ -890,7 +882,9 @@ test('only a 404 is remembered', async (): Promise<void> => {
       [/registry\.npmjs\.org|packagist\.org/, reply],
       metrics({ files: { npm: npmFile, composer: composerFile } }),
     ]);
-    const { warnings }: Refreshed = unwrap(await createClient('secret', fetcher, missing).refresh(target));
+    const { warnings }: Refreshed = unwrap(
+      await createClient('secret', fetcher, missing).refresh(repository(target).data),
+    );
     assert.equal(warnings.length, 1);
   }
   assert.equal(missing.size, 0);
@@ -916,7 +910,7 @@ interface ImportRun {
   summary: ImportResult;
   calls: Call[];
   reports: string[];
-  repos: Repo[];
+  repos: readonly Repo[];
   project: Repo;
   missing: Map<string, number>;
 }
@@ -926,17 +920,16 @@ async function importPublic(
   names: string[],
   files: Record<string, Content>,
   routes: Route[],
-  saved: readonly (RepoInput & Slug)[] = [],
+  saved: readonly Fields[] = [],
   missing: Map<string, number> = new Map(),
 ): Promise<ImportRun> {
-  let repos: Repo[] = saved.map(normalizeRepo);
+  let kept: Portfolio = portfolio(...saved);
   const store: Pick<Store, 'all' | 'update'> = {
-    all: async (): Promise<Result<Repo[]>> => ok(repos),
-    async update(change: (repos: readonly Repo[]) => Repo[] | Failed): Promise<Result<Repo[]>> {
-      const next: Repo[] | Failed = change(repos);
-      if (!Array.isArray(next)) return next;
-      repos = next;
-      return ok(repos);
+    all: async (): Promise<Result<Portfolio>> => ok(kept),
+    async update(change: (current: Portfolio) => Result<Portfolio>): Promise<Result<Portfolio>> {
+      const next: Result<Portfolio> = change(kept);
+      if (next.ok) kept = next.value;
+      return next;
     },
   };
   const reports: string[] = [];
@@ -975,6 +968,7 @@ async function importPublic(
       reports.push(step + ' ' + done + '/' + total),
     ).importPublic(store, 'example'),
   );
+  const repos: readonly Repo[] = kept.data;
   return {
     summary,
     calls,
@@ -1052,7 +1046,7 @@ test('an import by username accepts only packages that link back, and survives b
 });
 
 test('an import by username updates the numbers of known packages and does not look for others', async (): Promise<void> => {
-  const saved: (RepoInput & Slug)[] = [
+  const saved: Fields[] = [
     {
       owner: 'example',
       name: 'project',
@@ -1064,7 +1058,11 @@ test('an import by username updates the numbers of known packages and does not l
     { owner: 'example', name: 'unnamed', githubId: 2, registry: 'npm' },
   ];
   const { summary, project, calls }: ImportRun = await importPublic(['project', 'unnamed'], {}, npmRoutes(), saved);
-  assert.deepEqual([summary.packages, summary.unchecked, project.registryDownloads, files(calls)], [0, 0, 321, []]);
+  // The one without a name has no known package, so only its files are read.
+  assert.deepEqual(
+    [summary.packages, summary.unchecked, project.registryDownloads, files(calls)],
+    [0, 0, 321, ['unnamed/package.json', 'unnamed/composer.json']],
+  );
   const failed: ImportRun = await importPublic(
     ['project'],
     {},

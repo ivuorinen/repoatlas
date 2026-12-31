@@ -15,7 +15,7 @@ type Deprecation = Pick<PackageMetrics, 'packageDeprecated' | 'packageDeprecatio
 // A package found for a repository that had none.
 export interface DetectedPackage extends PackageMetrics {
   registry: core.PackageRegistry;
-  packageName: string;
+  packageName: core.PackageName;
 }
 
 // Downloads per week, by the Monday it starts on, and when versions came out. All in UTC, oldest first.
@@ -274,8 +274,11 @@ export function createRegistries(fetcher: typeof fetch, missing: Missing, again:
   async function detect(source: core.Slug, files: Manifests, warn: Warn): Promise<Result<DetectedPackage | null>> {
     const npmFile: core.Unchecked<PackageJson> = manifest(files.npm);
     const composerFile: core.Unchecked<PackageJson> = manifest(files.composer);
-    const npmName: string = npmFile.private !== true && core.validPackageName('npm', npmFile.name) ? npmFile.name : '';
-    const composerName: string = core.validPackageName('packagist', composerFile.name) ? composerFile.name : '';
+    const npmName: core.PackageName | null =
+      npmFile.private !== true && core.validPackageName('npm', npmFile.name) ? npmFile.name : null;
+    const composerName: core.PackageName | null = core.validPackageName('packagist', composerFile.name)
+      ? composerFile.name
+      : null;
     // Either registry failing fails detection as a whole: choosing between them with one unread could pick the wrong
     // one for good.
     const [npmAnswer, packagistAnswer]: [Result<PackageMetrics | null>, Result<PackageMetrics | null>] =
@@ -286,9 +289,11 @@ export function createRegistries(fetcher: typeof fetch, missing: Missing, again:
     if (!npmAnswer.ok) return npmAnswer;
     if (!packagistAnswer.ok) return packagistAnswer;
     const [ofNpm, ofPackagist]: (PackageMetrics | null)[] = [npmAnswer.value, packagistAnswer.value];
-    if (ofNpm && (!ofPackagist || ofNpm.registryDownloads >= ofPackagist.registryDownloads))
+    if (npmName && ofNpm && (!ofPackagist || ofNpm.registryDownloads >= ofPackagist.registryDownloads))
       return ok({ registry: 'npm', packageName: npmName, ...ofNpm });
-    return ok(ofPackagist ? { registry: 'packagist', packageName: composerName, ...ofPackagist } : null);
+    return ok(
+      composerName && ofPackagist ? { registry: 'packagist', packageName: composerName, ...ofPackagist } : null,
+    );
   }
 
   // The downloads and versions of a package on npm, or null when it does not exist.

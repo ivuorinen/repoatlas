@@ -15,8 +15,21 @@ import type { Connection, Progress, ImportResult } from '../src/github.ts';
 import { fail, ok, type Done, type Result } from '../src/result.ts';
 import { openStore, type Store, type Contents } from '../src/store.ts';
 import type { Group, Metrics } from '../src/queries.ts';
-import { normalizeRepo, textOf, type Repo } from '../src/core.ts';
-import { present, asked, authorization, failsAs, response, unwrap, type Asked, type Fields } from './support.ts';
+import { textOf, type Repo, type RepoId } from '../src/core.ts';
+import {
+  asked,
+  authorization,
+  changed,
+  failsAs,
+  portfolio,
+  present,
+  repoId,
+  repository,
+  response,
+  unwrap,
+  type Asked,
+  type Fields,
+} from './support.ts';
 
 interface Call {
   url: string;
@@ -35,7 +48,7 @@ const list = <Item>(nodes: Item[]): Page<Item> => ({
   nodes,
 });
 const entry = (id: number, name: string, extra: Fields = {}): Repo =>
-  normalizeRepo({ owner: 'example', name, githubId: id, decision: 'KEEP', decisionSource: 'automatic', ...extra });
+  repository({ owner: 'example', name, githubId: id, decision: 'KEEP', decisionSource: 'automatic', ...extra }).data;
 const metrics = (id: number, name: string): Metrics => ({
   meta: {
     fullDatabaseId: String(id),
@@ -81,7 +94,7 @@ async function start(
   repos: Repo[],
   answer: (_call: Call) => Reply | Promise<Reply> = (_call: Call): Reply | Promise<Reply> => undefined,
 ): Promise<Jobs> {
-  store = unwrap(await openStore((): Done<Contents> => ok({ repos, accounts: [] })));
+  store = unwrap(await openStore((): Done<Contents> => ok({ portfolio: portfolio(...repos), accounts: [] })));
   const valid: string[] = ['first-token', 'second-token'];
   const fetcher = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url: string = String(input);
@@ -132,9 +145,9 @@ test('nothing is sent before a token is connected', async (): Promise<void> => {
   const jobs: Jobs = await start([entry(1, 'one')]);
   for (const run of [
     (): Promise<Answer<JobName>> => jobs.sync(),
-    (): Promise<Answer<JobName>> => jobs.refresh('gh-1'),
+    (): Promise<Answer<JobName>> => jobs.refresh(repoId('gh-1')),
     (): Promise<Answer<JobName>> => jobs.refreshAll(),
-    (): Promise<Answer<JobName>> => jobs.opened('gh-1', 'issues'),
+    (): Promise<Answer<JobName>> => jobs.opened(repoId('gh-1'), 'issues'),
     (): Promise<Answer<JobName>> => jobs.connect('', {}),
   ])
     failsAs(await run(), 'disconnected', /Connect a GitHub token/);
@@ -146,7 +159,7 @@ test('a refused token keeps the previous one, and new options do not need the to
   assert.equal(unwrap(await jobs.connect('first-token', {})), 'example');
   failsAs(await jobs.connect('wrong', { security: true }), 'other', /token is invalid/);
   calls = [];
-  await jobs.refresh('gh-1');
+  await jobs.refresh(repoId('gh-1'));
   assert.ok(
     calls.some((call: Call): boolean => call.operation === 'Metrics' && call.authorization === 'Bearer first-token'),
   );
@@ -155,7 +168,7 @@ test('a refused token keeps the previous one, and new options do not need the to
     'the options of the refused attempt are not used',
   );
   await jobs.connect('', { security: true });
-  await jobs.refresh('gh-1');
+  await jobs.refresh(repoId('gh-1'));
   assert.ok(
     calls.some(
       (call: Call): boolean => call.url.includes('/dependabot/') && call.authorization === 'Bearer first-token',
@@ -166,14 +179,14 @@ test('a refused token keeps the previous one, and new options do not need the to
 test('one repository is refreshed, decided and saved', async (): Promise<void> => {
   const jobs: Jobs = await start([
     entry(1, 'one', { openIssues: 0, openPrs: 0 }),
-    normalizeRepo({ id: 'demo-1', owner: 'acme-labs', name: 'demo' }),
+    repository({ id: 'demo-1', owner: 'acme-labs', name: 'demo' }).data,
   ]);
   await jobs.connect('first-token', {});
-  assert.deepEqual(unwrap(await jobs.refresh('gh-1')), { warnings: [] });
-  const saved: Repo = present(unwrap(await store.all()).find((repo: Repo): boolean => repo.id === 'gh-1'));
+  assert.deepEqual(unwrap(await jobs.refresh(repoId('gh-1'))), { warnings: [] });
+  const saved: Repo = present(unwrap(await store.all()).data.find((repo: Repo): boolean => repo.id === 'gh-1'));
   assert.deepEqual([saved.openIssues, saved.stars, saved.decision], [12, 1, 'KEEP']);
-  failsAs(await jobs.refresh('demo-1'), 'invalid', /Example data is not refreshed/);
-  failsAs(await jobs.refresh('gh-9'), 'missing', /no longer in the portfolio/);
+  failsAs(await jobs.refresh(repoId('demo-1')), 'invalid', /Example data is not refreshed/);
+  failsAs(await jobs.refresh(repoId('gh-9')), 'missing', /no longer in the portfolio/);
 });
 
 test('only one sync or full refresh runs at a time', async (): Promise<void> => {
@@ -229,15 +242,17 @@ test('an import by username needs no token, never sends the one there is, and sh
 });
 
 test('the download history needs no token and saves nothing', async (): Promise<void> => {
-  const jobs: Jobs = await start([entry(1, 'one', { registry: 'npm', packageName: 'one' })]);
-  const before: Repo[] = unwrap(await store.all());
-  assert.equal(unwrap(await jobs.history('npm', 'one')), null); // The stub's registries answer 404.
+  const named: Repo = entry(1, 'one', { registry: 'npm', packageName: 'one' });
+  if (named.registry === 'none') assert.fail('It has a package.');
+  const jobs: Jobs = await start([named]);
+  const before: readonly Repo[] = unwrap(await store.all()).data;
+  assert.equal(unwrap(await jobs.history(named.registry, named.packageName)), null); // The stub's registries answer 404.
   assert.deepEqual(calls.map((call: Call): string => new URL(call.url).hostname).sort(), [
     'api.npmjs.org',
     'registry.npmjs.org',
   ]);
   assert.ok(calls.every((call: Call): boolean => !call.authorization));
-  assert.deepEqual(unwrap(await store.all()), before);
+  assert.deepEqual(unwrap(await store.all()).data, before);
 });
 
 test('when issues and PRs were opened is read for one repository, and nothing is saved', async (): Promise<void> => {
@@ -247,15 +262,15 @@ test('when issues and PRs were opened is read for one repository, and nothing is
       : undefined,
   );
   await jobs.connect('first-token', {});
-  const before: Repo[] = unwrap(await store.all());
-  assert.deepEqual(unwrap(await jobs.opened('gh-1', 'issues')), { weeks: [], cut: false });
-  assert.deepEqual(unwrap(await jobs.opened('gh-1', 'pulls')), { weeks: [], cut: false });
+  const before: readonly Repo[] = unwrap(await store.all()).data;
+  assert.deepEqual(unwrap(await jobs.opened(repoId('gh-1'), 'issues')), { weeks: [], cut: false });
+  assert.deepEqual(unwrap(await jobs.opened(repoId('gh-1'), 'pulls')), { weeks: [], cut: false });
   assert.deepEqual(
     calls.slice(1).map((call: Call): string => call.operation + ' ' + call.name),
     ['IssuesOpened one', 'PullsOpened one'],
   );
-  assert.deepEqual(unwrap(await store.all()), before);
-  failsAs(await jobs.opened('gh-9', 'issues'), 'missing', /no longer in the portfolio/);
+  assert.deepEqual(unwrap(await store.all()).data, before);
+  failsAs(await jobs.opened(repoId('gh-9'), 'issues'), 'missing', /no longer in the portfolio/);
 });
 
 test('a full refresh reads what is available, decides at the end and stops at a rate limit', async (): Promise<void> => {
@@ -279,7 +294,9 @@ test('a full refresh reads what is available, decides at the end and stops at a 
     failed: [],
     reason: '',
   });
-  assert.ok(unwrap(await store.all()).every((repo: Repo): boolean => repo.unavailable || repo.decision === 'FOCUS'));
+  assert.ok(
+    unwrap(await store.all()).data.every((repo: Repo): boolean => repo.unavailable || repo.decision === 'FOCUS'),
+  );
   limited = true;
   calls = [];
   const result: RefreshAllResult = unwrap(await jobs.refreshAll());
@@ -317,27 +334,31 @@ test('a refresh names what failed, and can be repeated for only these', async ()
     calls.filter((call: Call): boolean => call.operation === 'Metrics').map((call: Call): string => call.name),
     ['b'],
   );
-  assert.deepEqual(unwrap(await jobs.refreshAll(['gh-4'])).asked, ['gh-4'], 'also one that a full refresh leaves out');
-  assert.deepEqual(unwrap(await jobs.refreshAll(['gh-9'])).total, 0);
+  assert.deepEqual(
+    unwrap(await jobs.refreshAll([repoId('gh-4')])).asked,
+    ['gh-4'],
+    'also one that a full refresh leaves out',
+  );
+  assert.deepEqual(unwrap(await jobs.refreshAll([repoId('gh-9')])).total, 0);
 });
 
 test('a refresh of named repositories asks again for a missing package, a full one does not', async (): Promise<void> => {
   const jobs: Jobs = await start([entry(1, 'one')]);
   await jobs.connect('first-token', {});
-  const registry = async (ids?: string[]): Promise<number> => {
+  const registry = async (ids?: RepoId[]): Promise<number> => {
     calls = [];
     await jobs.refreshAll(ids);
     return calls.filter((call: Call): boolean => call.url.startsWith('https://registry.npmjs.org/')).length;
   };
-  assert.deepEqual([await registry(), await registry(), await registry(['gh-1'])], [1, 0, 1]);
+  assert.deepEqual([await registry(), await registry(), await registry([repoId('gh-1')])], [1, 0, 1]);
 });
 
 test('an id from before a sync still finds its repository, which is read and decided', async (): Promise<void> => {
   const jobs: Jobs = await start([entry(1, 'one', { decision: null, decisionSource: '' }), entry(2, 'two')]);
   await jobs.connect('first-token', {});
-  assert.deepEqual(unwrap(await jobs.refreshAll(['example/one'])).asked, ['gh-1']);
+  assert.deepEqual(unwrap(await jobs.refreshAll([repoId('example/one')])).asked, ['gh-1']);
   assert.deepEqual(
-    unwrap(await store.all()).map((repo: Repo): (string | null)[] => [repo.id, repo.decision]),
+    unwrap(await store.all()).data.map((repo: Repo): (string | null)[] => [repo.id, repo.decision]),
     [
       ['gh-1', 'FOCUS'],
       ['gh-2', 'KEEP'],
@@ -352,7 +373,7 @@ test('a sync and a full refresh report their steps in order and count to the tot
       ? response({ data: { repository: null }, errors: [{ type: 'NOT_FOUND', path: ['repository'], message: '' }] })
       : undefined,
   );
-  unwrap(await store.update((repos: readonly Repo[]): Repo[] => [...repos, entry(3, 'gone')]));
+  unwrap(await store.update(changed((repos: readonly Repo[]): Fields[] => [...repos, entry(3, 'gone')])));
   await jobs.connect('first-token', {});
   assert.deepEqual(reports, []);
   await jobs.sync();
@@ -401,17 +422,21 @@ test('the token is in no saved record, no message and no registry request', asyn
     broken && call.operation === 'Metrics' ? response({ message: 'No.' }, call.name === 'one' ? 500 : 403) : undefined,
   );
   await jobs.connect('first-token', { security: true, ci: true });
-  const answers: Answer<JobName>[] = [await jobs.sync(), await jobs.refresh('gh-1'), await jobs.refreshAll()];
+  const answers: Answer<JobName>[] = [await jobs.sync(), await jobs.refresh(repoId('gh-1')), await jobs.refreshAll()];
   broken = true;
   const failed: Answer<'refreshAll'> = await jobs.refreshAll();
-  answers.push(failed, await jobs.refresh('gh-1'), await jobs.connect('wrong-token', {}));
+  answers.push(failed, await jobs.refresh(repoId('gh-1')), await jobs.connect('wrong-token', {}));
   await new Promise<void>((resolve: () => void): NodeJS.Timeout => setTimeout(resolve, 20));
   channel.close();
   assert.ok(heard.length > 0);
   assert.equal(unwrap(failed).failed.length, 2);
   const missing: string[] = unwrap(await store.missing.keys());
   assert.ok(missing.length > 0);
-  const saved: (string[] | Repo[])[] = [unwrap(await store.all()), missing, unwrap(await store.accounts.keys())];
+  const saved: (string[] | readonly Repo[])[] = [
+    unwrap(await store.all()).data,
+    missing,
+    unwrap(await store.accounts.keys()),
+  ];
   assert.doesNotMatch(JSON.stringify([heard, saved, answers, reports]), /first-token/);
   const registry: Call[] = calls.filter((call: Call): boolean => !call.url.startsWith('https://api.github.com/'));
   assert.ok(registry.length > 0);

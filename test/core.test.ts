@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as core from '../src/core.ts';
-import { present, failsAs, unwrap, type Content, type Fields } from './support.ts';
+import { failsAs, portfolio, present, repoId, repository, unwrap, type Content, type Fields } from './support.ts';
 
-const repo = (overrides: Fields): core.Repo => core.normalizeRepo({ owner: 'Example', name: 'project', ...overrides });
+const repo = (overrides: Fields): core.Repo => repository({ owner: 'Example', name: 'project', ...overrides }).data;
 
 test('parses GitHub URLs and rejects other hosts and paths', (): void => {
   assert.deepEqual(core.parseRepo('https://github.com/ivuorinen/example.git?tab=readme'), {
@@ -17,8 +17,8 @@ test('parses GitHub URLs and rejects other hosts and paths', (): void => {
 });
 
 test('checks and limits imported data without retaining unknown fields', (): void => {
-  const clean: core.Repo = unwrap(
-    core.parseRepository({
+  const { data: clean }: core.Repository = unwrap(
+    core.Repository.parse({
       owner: 'Example',
       name: 'project',
       id: 'foreign',
@@ -42,7 +42,7 @@ test('checks and limits imported data without retaining unknown fields', (): voi
 test('an exported file is read back as it was, also in its first form', (): void => {
   const repos: core.Repo[] = [repo({ githubId: 1, notes: 'Mine', priority: 5 }), repo({ name: 'other' })];
   for (const file of [{ schemaVersion: 1, repositories: repos }, { repositories: repos }, repos])
-    assert.deepEqual(unwrap(core.parseBackup(JSON.stringify(file))), repos);
+    assert.deepEqual(unwrap(core.Portfolio.parseBackup(JSON.stringify(file))).data, repos);
 });
 
 test('a damaged file is refused with the reason', (): void => {
@@ -64,21 +64,24 @@ test('a damaged file is refused with the reason', (): void => {
     [[clean, { ...clean, owner: 'example' }], /Duplicate repository/],
   ];
   for (const [content, message] of files)
-    failsAs(core.parseBackup(typeof content === 'string' ? content : JSON.stringify(content)), 'invalid', message);
+    failsAs(
+      core.Portfolio.parseBackup(typeof content === 'string' ? content : JSON.stringify(content)),
+      'invalid',
+      message,
+    );
 });
 
 test('translates unchanged legacy examples while preserving edited notes', (): void => {
-  const example: core.Repo = core.normalizeRepo({
+  const example: core.Repository = repository({
     id: 'demo-2',
     owner: 'acme-labs',
     name: 'legacy-client',
     notes: 'Esimerkkidata: korvaaja on käytössä.',
     lifecycleNote: 'Korvaava kirjasto saatavilla',
   });
-  assert.equal(example.notes, 'Example data: a replacement is in use.');
-  assert.equal(example.lifecycleNote, 'A replacement library is available');
-  const edited: core.Repo = core.normalizeRepo({ ...example, notes: 'My own notes' });
-  assert.equal(edited.notes, 'My own notes');
+  assert.equal(example.data.notes, 'Example data: a replacement is in use.');
+  assert.equal(example.data.lifecycleNote, 'A replacement library is available');
+  assert.equal(example.with({ notes: 'My own notes' }).data.notes, 'My own notes');
 });
 
 test('stale, maintenance and archive views respect lifecycle', (): void => {
@@ -115,7 +118,7 @@ test('filters and sorts using notes, decisions, security and backlog', (): void 
     ['beta', 'alpha'],
   );
   assert.deepEqual(
-    core.selectRepos([a, b], { health: 'security', decision: 'MAINTAIN' }).map((r: core.Repo): string => r.name),
+    core.selectRepos([a, b], { status: 'security', decision: 'MAINTAIN' }).map((r: core.Repo): string => r.name),
     ['alpha'],
   );
   assert.equal(core.escapeHtml('<a "x">&'), '&lt;a &quot;x&quot;&gt;&amp;');
@@ -129,7 +132,7 @@ test('each kind of open work has its own order, with issues and PRs together', (
     repo({ name: 'planned', openIssues: 0, openPrs: 0, internalIssues: 3, internalPrs: 4, botIssues: 0, botPrs: 1 }),
     repo({ name: 'also-unread' }),
   ];
-  const sorted = (sort: string): string[] => core.selectRepos(repos, { sort }).map((r: core.Repo): string => r.name);
+  const sorted = (sort: core.Sort): string[] => core.selectRepos(repos, { sort }).map((r: core.Repo): string => r.name);
   assert.deepEqual(sorted('backlog'), ['asked', 'busy', 'also-unread', 'planned', 'unread']);
   assert.deepEqual(sorted('internal'), ['planned', 'asked', 'busy', 'also-unread', 'unread']);
   assert.deepEqual(sorted('automated'), ['busy', 'asked', 'planned', 'also-unread', 'unread']);
@@ -145,7 +148,7 @@ test('the newest 100 dated releases are kept, and damaged ones are dropped', ():
     { length: 130 },
     (_: undefined, index: number): core.Release => ({
       tag: 'v' + index,
-      date: new Date(Date.UTC(2020, 0, 1 + index)).toISOString(),
+      date: core.timestamp(Date.UTC(2020, 0, 1 + index)),
       prerelease: index === 129,
       downloads: index,
     }),
@@ -294,6 +297,7 @@ test('release counts use explicit GitHub fields', (): void => {
 test('normalizes repository type, registry and new signal fields', (): void => {
   const clean: core.Repo = repo({
     registry: 'packagist',
+    packageName: 'vendor/project',
     visibility: 'internal',
     fork: true,
     forkParent: 'upstream/project',
@@ -339,6 +343,44 @@ test('normalizes repository type, registry and new signal fields', (): void => {
   assert.equal(repo({ registry: 'pypi' }).registry, 'none');
   assert.equal(repo({}).packageDeprecated, null);
   assert.equal(repo({ ownerStarred: false }).ownerStarred, false);
+});
+
+test('without a registry there is no package, so its old numbers are not counted', (): void => {
+  const old: Fields = {
+    packageName: 'project',
+    registryDownloads: 500,
+    registryDependents: 3,
+    packageDeprecated: true,
+    packageDeprecationNote: 'Use another one',
+  };
+  const downloads = (item: core.Repo): string =>
+    present(
+      core.figures([item], 'overview').find((figure: core.Figure): boolean => figure.label === 'Registry downloads'),
+    ).value;
+  assert.equal(downloads(repo({ ...old, registry: 'npm' })), '500');
+  const { packageName, registryDownloads, registryDependents, packageDeprecated, packageDeprecationNote }: core.Repo =
+    repo({ ...old, registry: 'none' });
+  assert.equal(downloads(repo({ ...old, registry: 'none' })), '—');
+  assert.deepEqual(
+    [packageName, registryDownloads, registryDependents, packageDeprecated, packageDeprecationNote],
+    ['', null, null, null, ''],
+  );
+});
+
+test('a registry without a valid package name is none, so that the next refresh looks for the package', (): void => {
+  for (const packageName of ['', 'not a name', 5, null]) {
+    const {
+      registry,
+      packageName: name,
+      registryDownloads,
+    }: core.Repo = repo({
+      registry: 'npm',
+      packageName,
+      registryDownloads: 7,
+    });
+    assert.deepEqual([registry, name, registryDownloads], ['none', '', null], String(packageName));
+  }
+  assert.equal(repo({ registry: 'packagist', packageName: 'only-npm' }).registry, 'none');
 });
 
 test('migrates the stored private flag to visibility', (): void => {
@@ -502,16 +544,15 @@ test('package names follow each registry naming rules', (): void => {
   assert.equal(core.validPackageName('packagist', 'vendor/pkg--name'), true);
   assert.equal(core.validPackageName('packagist', 'Vendor/Pkg'), false);
   assert.equal(core.validPackageName('packagist', 'monolog'), false);
-  assert.equal(core.validPackageName('none', 'x'), false);
   assert.equal(
-    core.packageUrl({ registry: 'npm', packageName: '@scope/pkg' }),
+    core.packageUrl(repo({ registry: 'npm', packageName: '@scope/pkg' })),
     'https://www.npmjs.com/package/@scope/pkg',
   );
   assert.equal(
-    core.packageUrl({ registry: 'packagist', packageName: 'monolog/monolog' }),
+    core.packageUrl(repo({ registry: 'packagist', packageName: 'monolog/monolog' })),
     'https://packagist.org/packages/monolog/monolog',
   );
-  assert.equal(core.packageUrl({ registry: 'npm', packageName: 'a b' }), '');
+  assert.equal(core.packageUrl(repo({ registry: 'npm', packageName: 'a b' })), '');
 });
 
 test('activity uses the last human commit and upkeep uses the last change', (): void => {
@@ -579,13 +620,13 @@ test('the star threshold is the 90th percentile of the portfolio, at least 2', (
 });
 
 test('starred state uses outside stars and raw stars as an upper bound', (): void => {
-  const context: Pick<core.PortfolioContext, 'starThreshold'> = { starThreshold: 3 };
+  const context: core.PortfolioContext = { starThreshold: 3, settled: true };
   assert.equal(core.starredState(repo({ stars: 4, ownerStarred: true }), context), true);
   assert.equal(core.starredState(repo({ stars: 3, ownerStarred: true }), context), false);
   assert.equal(core.starredState(repo({ stars: 2 }), context), false);
   assert.equal(core.starredState(repo({ stars: 5 }), context), null);
   assert.equal(core.starredState(repo({}), context), null);
-  assert.equal(core.starredState(repo({ stars: 2, ownerStarred: false })), true);
+  assert.equal(core.starredState(repo({ stars: 2, ownerStarred: false }), { ...context, starThreshold: 2 }), true);
 });
 
 test('failing CI and automated PRs need maintenance attention', (): void => {
@@ -596,25 +637,18 @@ test('failing CI and automated PRs need maintenance attention', (): void => {
 });
 
 test('an entry is still found after a sync replaced its name with an id', (): void => {
-  const [manual, known]: [core.Repo, core.Repo] = [
-    core.normalizeRepo({ owner: 'Example', name: 'Tool' }),
-    core.normalizeRepo({ owner: 'example', name: 'tool', githubId: 7 }),
-  ];
-  assert.equal(core.findRepo([manual], manual.id), manual);
-  assert.equal(core.findRepo([known], manual.id), known);
-  assert.equal(core.findRepo([known], 'gh-7'), known);
-  for (const id of ['', 'gh-8', 'example/other']) assert.equal(core.findRepo([known], id), undefined);
+  const manual: core.Portfolio = portfolio({ owner: 'Example', name: 'Tool' });
+  const known: core.Portfolio = portfolio({ owner: 'example', name: 'tool', githubId: 7 });
+  const id: core.RepoId = present(manual.data[0]).id;
+  assert.equal(manual.find(id), manual.repositories[0]);
+  assert.equal(known.find(id), known.repositories[0]);
+  assert.equal(known.find('gh-7'), known.repositories[0]);
+  for (const other of ['', 'gh-8', 'example/other']) assert.equal(known.find(other), undefined);
 });
 
 test('metrics that arrive late are added only where they still apply', (): void => {
-  const read: core.Repo = core.normalizeRepo({
-    owner: 'example',
-    name: 'tool',
-    githubId: 7,
-    registry: 'npm',
-    packageName: 'tool',
-  });
-  const patch: Partial<core.Repo> = {
+  const read: Fields = { owner: 'example', name: 'tool', githubId: 7, registry: 'npm', packageName: 'tool' };
+  const patch: Fields = {
     openIssues: 3,
     registry: 'npm',
     packageName: 'tool',
@@ -623,23 +657,24 @@ test('metrics that arrive late are added only where they still apply', (): void 
     packageDeprecated: true,
     packageDeprecationNote: 'Old',
   };
-  const other: core.Repo = core.normalizeRepo({ owner: 'example', name: 'other' });
-  const apply = (changes: object): core.Repo[] =>
-    core.applyMetrics([other, core.normalizeRepo({ ...read, ...changes })], read, patch);
-  const [untouched, updated]: core.Repo[] = apply({ notes: 'New', dependents: 4 });
-  assert.equal(untouched, other);
+  const other: Fields = { owner: 'example', name: 'other' };
+  const apply = (changes: Fields): [before: core.Portfolio, after: core.Portfolio] => {
+    const before: core.Portfolio = portfolio(other, { ...read, ...changes });
+    return [before, before.measure(repository(read).data, patch)];
+  };
+  const [before, after]: [core.Portfolio, core.Portfolio] = apply({ notes: 'New', dependents: 4 });
+  assert.equal(after.repositories[0], before.repositories[0]);
+  const updated: core.Repo = present(after.data[1]);
   assert.deepEqual(
-    [
-      present(updated).notes,
-      present(updated).dependents,
-      present(updated).openIssues,
-      present(updated).registryDownloads,
-      present(updated).packageDeprecated,
-    ],
+    [updated.notes, updated.dependents, updated.openIssues, updated.registryDownloads, updated.packageDeprecated],
     ['New', 4, 3, 50, true],
   );
-  for (const changes of [{ packageName: 'tool-2' }, { registry: 'packagist' }, { registry: 'none', packageName: '' }]) {
-    const repo: core.Repo = present(apply(changes)[1]);
+  for (const changes of [
+    { packageName: 'tool-2' },
+    { registry: 'packagist', packageName: 'vendor/tool' },
+    { registry: 'none', packageName: '' },
+  ]) {
+    const repo: core.Repo = present(apply(changes)[1].data[1]);
     assert.deepEqual({ ...repo, ...changes }, repo);
     assert.deepEqual(
       [
@@ -652,19 +687,99 @@ test('metrics that arrive late are added only where they still apply', (): void 
       [3, null, null, null, ''],
     );
   }
-  assert.equal(present(apply({ name: 'renamed' })[1]).openIssues, null);
-  assert.deepEqual(core.applyMetrics([other], read, patch), [other]);
+  assert.equal(present(apply({ name: 'renamed' })[1].data[1]).openIssues, null);
+  const without: core.Portfolio = portfolio(other);
+  assert.equal(without.measure(repository(read).data, patch), without);
+});
+
+test('a repository without a decision has nobody who made one and no reason, but keeps its history', (): void => {
+  const undecided: core.Repo = repo({
+    decision: 'BAD',
+    decisionSource: 'manual',
+    decisionReason: 'Selected manually.',
+    decisionBasis: { at: '2026-01-01T00:00:00Z' },
+    decisionHistory: [{ decision: 'KEEP', source: 'manual', reason: 'Old', at: 'yesterday' }],
+  });
+  assert.deepEqual(
+    [undecided.decision, undecided.decisionSource, undecided.decisionReason, undecided.decisionBasis],
+    [null, '', '', null],
+  );
+  assert.deepEqual(undecided.decisionHistory, [{ decision: 'KEEP', source: 'manual', reason: 'Old', at: '' }]);
+});
+
+test('a date that is none counts as not read yet', (): void => {
+  const { lastPush, lastCommit, refreshed }: core.Repo = repo({
+    lastPush: '2026-01-01',
+    lastCommit: 'yesterday',
+    refreshed: 5,
+  });
+  assert.deepEqual([lastPush, lastCommit, refreshed], ['2026-01-01', '', '']);
+});
+
+test('ids are GitHub numbers, examples or names', (): void => {
+  for (const id of ['gh-1', 'demo-1', 'owner/name']) assert.equal(core.isRepoId(id), true, id);
+  for (const id of ['', 'gh-', 'gh-0', 'gh-x', 'name', 'a/b/c', 'a b/c', '/b'])
+    assert.equal(core.isRepoId(id), false, id);
+  assert.equal(repo({ id: 'demo-a b' }).id, 'demo-a b');
+  assert.equal(repo({ id: 'gh-9' }).id, 'example/project');
+});
+
+test('a portfolio refuses duplicates however they get there, and a change leaves the old one as it was', (): void => {
+  const first: core.Portfolio = portfolio({ owner: 'o', name: 'a' }, { owner: 'o', name: 'b', githubId: 2 });
+  const [a, b]: readonly core.Repository[] = first.repositories;
+  const again: core.Repository = repository({ owner: 'O', name: 'A' });
+  failsAs(first.add(again), 'invalid', /^Duplicate repository in portfolio: o\/a$/);
+  failsAs(first.replace(present(b), again), 'invalid', /^Duplicate repository/);
+  failsAs(core.Portfolio.of([present(b), present(b)]), 'invalid', /^Duplicate repository/);
+  failsAs(first.add(repository({ owner: 'o', name: 'c', githubId: 2 })), 'invalid', /duplicate identifiers/);
+  // A repository that was deleted and created again has the name of the old one.
+  const recreated: core.Portfolio = unwrap(first.add(repository({ owner: 'o', name: 'b', githubId: 3 })));
+  const changed: core.Portfolio = unwrap(recreated.replace(present(a), present(a).with({ notes: 'New' })));
+  assert.deepEqual(
+    [first, recreated, changed].map((item: core.Portfolio): (string | number)[] => [
+      item.data.length,
+      present(item.data[0]).notes,
+    ]),
+    [
+      [2, ''],
+      [3, ''],
+      [3, 'New'],
+    ],
+  );
+  assert.deepEqual(
+    changed.filter(({ id }: core.Repo): boolean => id !== repoId('gh-3')).data.map(({ id }: core.Repo): string => id),
+    ['o/a', 'gh-2'],
+  );
+});
+
+test('a portfolio decides with what it knows about all of its repositories', (): void => {
+  const now: number = Date.parse('2026-12-21T12:00:00Z');
+  const fields: Fields = { owner: 'o', ownerStarred: false, lastPush: '2026-12-20', openIssues: 0, openPrs: 0 };
+  const all: core.Portfolio = portfolio({ ...fields, name: 'a', stars: 30 }, { ...fields, name: 'b', stars: 0 });
+  assert.deepEqual(all.context, core.portfolioContext(all.data));
+  const [a, b]: readonly core.Repository[] = all.repositories;
+  const decided: core.Portfolio = all.decide(present(a), 'MAINTAIN', now);
+  assert.equal(decided.repositories[1], b);
+  assert.deepEqual(present(decided.data[0]), present(a).decide('MAINTAIN', 'manual', '', now, all.context).data);
+  assert.equal(present(present(decided.data[0]).decisionBasis).starred, true);
+  // Without a choice it is the recommended one again.
+  const [followed]: readonly core.Repo[] = decided.decide(present(decided.repositories[0]), null, now).data;
+  assert.deepEqual([present(followed).decision, present(followed).decisionSource], ['KEEP', 'automatic']);
+  const reconciled: core.Portfolio = all.reconcile(now, (item: core.Repo): boolean => item.name === 'b');
+  assert.equal(reconciled.repositories[0], a);
+  assert.equal(present(reconciled.data[1]).decision, 'KEEP');
 });
 
 test('every view has four figures about its own repositories', (): void => {
   const now: number = Date.parse('2026-12-24T00:00:00Z');
-  const fresh: Partial<core.Repo> = { lastCommit: '2026-12-01T00:00:00Z' };
+  const fresh: Fields = { lastCommit: '2026-12-01T00:00:00Z' };
   const repos: core.Repo[] = [
     repo({
       name: 'kept',
       ...fresh,
       decision: 'KEEP',
       registry: 'npm',
+      packageName: 'pkg',
       registryDownloads: 100,
       openIssues: 2,
       openPrs: 1,
@@ -689,6 +804,7 @@ test('every view has four figures about its own repositories', (): void => {
       lifecycle: 'archive-review',
       decision: 'MAINTAIN',
       registry: 'npm',
+      packageName: 'pkg',
       registryDownloads: 0,
       openPrs: 7,
     }),
@@ -697,6 +813,7 @@ test('every view has four figures about its own repositories', (): void => {
       archived: true,
       decision: 'ARCHIVE',
       registry: 'packagist',
+      packageName: 'vendor/pkg',
       registryDownloads: 50,
       packageDeprecated: true,
       openIssues: 9,
@@ -706,6 +823,7 @@ test('every view has four figures about its own repositories', (): void => {
       lifecycle: 'archived',
       decision: 'ARCHIVE',
       registry: 'npm',
+      packageName: 'pkg',
       registryDownloads: 0,
       packageDeprecated: false,
     }),
@@ -717,6 +835,7 @@ test('every view has four figures about its own repositories', (): void => {
       decisionSource: 'manual',
       notes: 'Moved',
       registry: 'npm',
+      packageName: 'pkg',
       registryDownloads: 1000,
       openIssues: 1000,
     }),
@@ -729,7 +848,7 @@ test('every view has four figures about its own repositories', (): void => {
       packageDeprecated: true,
     }),
   ];
-  const shown = (view: string, list: core.Repo[] = repos): string[][] =>
+  const shown = (view: core.View, list: core.Repo[] = repos): string[][] =>
     core.figures(list, view, now).map((figure: core.Figure): string[] => [figure.label, figure.value, figure.note]);
   assert.deepEqual(shown('overview'), [
     ['Repositories', '5', '1 KEEP · 2 MAINTAIN · 1 FOCUS · 1 ARCHIVE'],
@@ -776,6 +895,6 @@ test('every view has four figures about its own repositories', (): void => {
     shown('archive', unread).map(([, value]: string[]): string | undefined => value),
     ['1', '—', '—', '—'],
   );
-  // Like in the rules, downloads count as usage only with a registry.
-  assert.equal(present(shown('archive', [repo({ decision: 'ARCHIVE', registryDownloads: 5 })])[1])[1], '0');
+  // Without a registry there are no downloads, so nothing is known about its usage.
+  assert.equal(present(shown('archive', [repo({ decision: 'ARCHIVE', registryDownloads: 5 })])[1])[1], '—');
 });

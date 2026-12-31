@@ -13,7 +13,7 @@ import {
   type Point,
 } from '../src/chart.ts';
 import type { Week, Version } from '../src/registries.ts';
-import type { Release, OpenedWeek } from '../src/core.ts';
+import { timestamp, type Release, type OpenedWeek } from '../src/core.ts';
 import { present } from './support.ts';
 
 const day: number = 86400000;
@@ -32,7 +32,7 @@ const releases = (count: number, value: (index: number) => number = (index: numb
     { length: count },
     (_: undefined, index: number): Release => ({
       tag: 'v1.' + index,
-      date: new Date(first - index * 3 * day).toISOString(),
+      date: timestamp(first - index * 3 * day),
       prerelease: index === 0,
       downloads: value(index),
     }),
@@ -188,7 +188,9 @@ test('releases become bars in the order they came out, and the highest shows its
   assert.deepEqual(
     texts(
       check(
-        releasesChart([{ tag: 'x'.repeat(100), date: '2026-01-01T00:00:00Z', prerelease: false, downloads: 4 }]),
+        releasesChart([
+          { tag: 'x'.repeat(100), date: timestamp(Date.UTC(2026, 0, 1)), prerelease: false, downloads: 4 },
+        ]),
         380,
       ).svg,
       'mark-label',
@@ -321,7 +323,9 @@ test('the table of opened work has a column per group and the total', (): void =
 test('names from outside are escaped in the chart and in the table', (): void => {
   const name: string = '<img src=x onerror="a()">&';
   const line: Chart = weeksChart({ weeks: weeks(12), versions: [version(name, 3)] });
-  const bars: Chart = releasesChart([{ tag: name, date: '2026-01-01T00:00:00Z', prerelease: false, downloads: 4 }]);
+  const bars: Chart = releasesChart([
+    { tag: name, date: timestamp(Date.UTC(2026, 0, 1)), prerelease: false, downloads: 4 },
+  ]);
   for (const html of [draw(line, 900).svg, table(line), table(bars)]) {
     assert.doesNotMatch(html, /<img/);
     assert.match(html, /&lt;img src=x onerror=&quot;a\(\)&quot;&gt;&amp;/);

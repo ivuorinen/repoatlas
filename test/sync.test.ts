@@ -18,8 +18,11 @@ import { fail, ok, type Done, type Failed, type Failure, type Result } from '../
 import {
   asked,
   authorization,
+  changed,
   failsAs,
+  portfolio,
   present,
+  repository,
   response,
   unwrap,
   type Asked,
@@ -54,7 +57,7 @@ const remote = (id: number, name: string, extra: Partial<Node> = {}): Node => ({
   ...extra,
 });
 const local = (id: number, name: string, extra: Fields = {}): core.Repo =>
-  core.normalizeRepo({
+  repository({
     githubId: id,
     owner: 'example',
     name,
@@ -62,7 +65,7 @@ const local = (id: number, name: string, extra: Fields = {}): core.Repo =>
     decision: 'KEEP',
     notes: 'Keep my notes',
     ...extra,
-  });
+  }).data;
 const list = <Item>(nodes: Item[]): Page<Item> => ({
   totalCount: nodes.length,
   pageInfo: { hasNextPage: false, endCursor: null },
@@ -80,9 +83,9 @@ const queryError = (
 
 // What a sync returned, and what is saved afterwards.
 interface SyncRun extends SyncResult {
-  repositories: core.Repo[];
+  repositories: readonly core.Repo[];
 }
-type Sync = (repos: core.Repo[], account: string, options?: RefreshOptions) => Promise<Result<SyncRun>>;
+type Sync = (repos: readonly core.Repo[], account: string, options?: RefreshOptions) => Promise<Result<SyncRun>>;
 // `synced` is a sync that has to succeed.
 interface Mock {
   calls: Call[];
@@ -100,17 +103,19 @@ interface Remote {
 // Runs a sync on a new database that holds `repos`, and returns what is saved afterwards.
 async function sync(
   client: GitHubClient,
-  repos: core.Repo[],
+  repos: readonly core.Repo[],
   account: string,
   options?: RefreshOptions,
   opened: (_store: Store) => void = (_store: Store): void => {},
 ): Promise<Result<SyncRun>> {
   globalThis.indexedDB = new IDBFactory();
-  const store: Store = unwrap(await openStore((): Done<Contents> => ok({ repos, accounts: [] })));
+  const store: Store = unwrap(
+    await openStore((): Done<Contents> => ok({ portfolio: portfolio(...repos), accounts: [] })),
+  );
   opened(store);
   try {
     const result: Result<SyncResult> = await client.syncOwned(store, account, options);
-    return result.ok ? ok({ ...result.value, repositories: unwrap(await store.all()) }) : result;
+    return result.ok ? ok({ ...result.value, repositories: unwrap(await store.all()).data }) : result;
   } finally {
     store.close();
   }
@@ -185,7 +190,11 @@ function mock(
     return response({ data, errors });
   };
   const client: GitHubClient = createClient('secret', fetcher);
-  const syncOwned: Sync = (repos: core.Repo[], account: string, options?: RefreshOptions): Promise<Result<SyncRun>> =>
+  const syncOwned: Sync = (
+    repos: readonly core.Repo[],
+    account: string,
+    options?: RefreshOptions,
+  ): Promise<Result<SyncRun>> =>
     sync(client, repos, account, options, (opened: Store): void => {
       store = opened;
     });
@@ -342,27 +351,27 @@ test('sync recommends with the star threshold of the whole portfolio', async ():
     lastChange: '2024-01-01T00:00:00Z',
     metricsAttemptedAt: recent(),
   });
-  const portfolio: core.Repo[] = [quiet, ...others];
+  const all: core.Repo[] = [quiet, ...others];
   const { repositories }: SyncRun = await mock([
-    portfolio.map((item: core.Repo): Node => remote(present(item.githubId), item.name)),
-  ]).client.synced(portfolio, 'example');
+    all.map((item: core.Repo): Node => remote(present(item.githubId), item.name)),
+  ]).client.synced(all, 'example');
   assert.equal(present(repositories.find((item: core.Repo): boolean => item.name === 'quiet')).decision, 'ARCHIVE');
 });
 
 test('a renamed repository found by lookup keeps its notes and decision', async (): Promise<void> => {
   // Added by hand, so it has no id and the list cannot match it.
-  const old: core.Repo = core.normalizeRepo({
+  const old: core.Repo = repository({
     owner: 'example',
     name: 'old',
     decision: 'MAINTAIN',
     notes: 'Keep my notes',
     metricsAttemptedAt: recent(),
-  });
+  }).data;
   const { client, queries }: Mock = mock([[remote(1, 'renamed')]], { old: remote(1, 'renamed') });
   const { repositories, summary, warnings }: SyncRun = await client.synced([old], 'example');
   assert.deepEqual(warnings, []);
   assert.equal(repositories.length, 1);
-  const [repo]: core.Repo[] = repositories;
+  const [repo]: readonly core.Repo[] = repositories;
   assert.deepEqual(
     [present(repo).id, present(repo).name, present(repo).notes, present(repo).decision, present(repo).unavailable],
     ['gh-1', 'renamed', 'Keep my notes', 'MAINTAIN', false],
@@ -375,7 +384,7 @@ test('a renamed repository found by lookup keeps its notes and decision', async 
 });
 
 test('an old name of a repository that has its own entry is kept with a warning', async (): Promise<void> => {
-  const old: core.Repo = core.normalizeRepo({ owner: 'example', name: 'old', notes: 'Old notes' });
+  const old: core.Repo = repository({ owner: 'example', name: 'old', notes: 'Old notes' }).data;
   const current: core.Repo = local(1, 'renamed', { metricsAttemptedAt: recent() });
   const { repositories, warnings }: SyncRun = await mock([[remote(1, 'renamed')]], {
     old: remote(1, 'renamed'),
@@ -439,7 +448,7 @@ test('the sync warning names each missing permission once', async (): Promise<vo
 });
 
 test('a sync names the repositories it read and those it could not read completely', async (): Promise<void> => {
-  const fresh: Partial<core.Repo> = { metricsAttemptedAt: new Date().toISOString() };
+  const fresh: Fields = { metricsAttemptedAt: new Date().toISOString() };
   const repos: core.Repo[] = [local(1, 'one'), local(2, 'two', fresh), local(3, 'three')];
   const pages: Node[][] = [repos.map((repo: core.Repo): Node => remote(present(repo.githubId), repo.name))];
   const failing: Remote = {
@@ -457,16 +466,18 @@ test('a sync names the repositories it read and those it could not read complete
     reason: 'External issues: Something went wrong.',
   });
   const none: SyncRun = await mock(pages).client.synced(
-    repos.map((repo: core.Repo): core.Repo => ({ ...repo, ...fresh })),
+    repos.map((repo: core.Repo): core.Repo => repository({ ...repo, ...fresh }).data),
     'example',
   );
   assert.deepEqual(none.metrics, { asked: [], failed: [], reason: '' });
 });
 
-const change = async (store: Store, id: string, fields: Partial<core.Repo>): Promise<void> => {
+const change = async (store: Store, id: string, fields: Fields): Promise<void> => {
   unwrap(
-    await store.update((repos: readonly core.Repo[]): core.Repo[] =>
-      repos.map((repo: core.Repo): core.Repo => (repo.id === id ? { ...repo, ...fields } : repo)),
+    await store.update(
+      changed((repos: readonly core.Repo[]): Fields[] =>
+        repos.map((repo: core.Repo): Fields => (repo.id === id ? { ...repo, ...fields } : repo)),
+      ),
     ),
   );
 };
@@ -494,22 +505,22 @@ test('what the user changes during a sync survives it', async (): Promise<void> 
     async (operation: string, name: string, store: Store): Promise<void> => {
       if (operation === 'Lookup') {
         await change(store, 'gh-6', { notes: 'New' });
-        await store.update((repos: readonly core.Repo[]): core.Repo[] =>
-          repos.filter((repo: core.Repo): boolean => repo.name !== 'gone-early'),
+        await store.update(
+          (current: core.Portfolio): Result<core.Portfolio> =>
+            ok(current.filter((repo: core.Repo): boolean => repo.name !== 'gone-early')),
         );
       }
       if (operation !== 'Metrics') return;
       if (name === 'noted') await change(store, 'gh-1', { notes: 'New' });
       if (name === 'decided')
-        await store.update((repos: readonly core.Repo[]): core.Repo[] =>
-          repos.map(
-            (repo: core.Repo): core.Repo =>
-              repo.id === 'gh-2' ? core.setDecision(repo, 'FOCUS', 'manual', '', Date.parse(at)) : repo,
-          ),
+        await store.update(
+          (current: core.Portfolio): Result<core.Portfolio> =>
+            ok(current.decide(present(current.find('gh-2')), 'FOCUS', Date.parse(at))),
         );
       if (name === 'removed')
-        await store.update((repos: readonly core.Repo[]): core.Repo[] =>
-          repos.filter((repo: core.Repo): boolean => repo.id !== 'gh-3'),
+        await store.update(
+          (current: core.Portfolio): Result<core.Portfolio> =>
+            ok(current.filter((repo: core.Repo): boolean => repo.id !== 'gh-3')),
         );
       if (name === 'repackaged') await change(store, 'gh-4', { packageName: 'new-name', registryDownloads: null });
     },
@@ -545,7 +556,7 @@ test('a sync that stops halfway keeps the repositories it had finished', async (
     ),
     async (operation: string, _name: string, store: Store): Promise<void> => {
       if (operation !== 'Metrics' || ++answered < 4) return;
-      const saved: core.Repo[] = unwrap(await store.all());
+      const saved: readonly core.Repo[] = unwrap(await store.all()).data;
       assert.equal(saved.length, 5);
       assert.ok(saved.filter((repo: core.Repo): boolean => repo.openIssues === 1).length >= 1);
       assert.ok(
@@ -557,7 +568,7 @@ test('a sync that stops halfway keeps the repositories it had finished', async (
   );
   failsAs(await client.syncOwned([], 'example'), 'storage', /./);
   const store: Store = unwrap(await openStore((): Failed => fail('storage', 'The database is gone.')));
-  const saved: core.Repo[] = unwrap(await store.all());
+  const saved: readonly core.Repo[] = unwrap(await store.all()).data;
   store.close();
   assert.equal(saved.length, 5);
   const finished: core.Repo[] = saved.filter((repo: core.Repo): boolean => repo.openIssues === 1);
@@ -580,7 +591,7 @@ test('an entry that is already unavailable is not looked up again', async (): Pr
 
 test('two entries added by hand that turn out to be one repository are both kept', async (): Promise<void> => {
   const manual = (name: string): core.Repo =>
-    core.normalizeRepo({ owner: 'example', name, notes: name, metricsAttemptedAt: recent() });
+    repository({ owner: 'example', name, notes: name, metricsAttemptedAt: recent() }).data;
   const { repositories, warnings }: SyncRun = await mock([[remote(1, 'renamed')]], {
     old: remote(1, 'renamed'),
   }).client.synced([manual('old'), manual('renamed')], 'example');
@@ -617,7 +628,7 @@ interface PublicRepo {
 interface ImportRun {
   summary: Result<ImportResult>;
   calls: Call[];
-  repositories: core.Repo[];
+  repositories: readonly core.Repo[];
 }
 // GitHub's public list, one entry per page. Repositories are written as they are for a sync.
 const publicRepo = (id: number, name: string, extra: object = {}): PublicRepo => ({
@@ -687,11 +698,13 @@ async function importPublic(
     },
   );
   globalThis.indexedDB = new IDBFactory();
-  const store: Store = unwrap(await openStore((): Done<Contents> => ok({ repos, accounts: [] })));
+  const store: Store = unwrap(
+    await openStore((): Done<Contents> => ok({ portfolio: portfolio(...repos), accounts: [] })),
+  );
   try {
     const summary: Result<ImportResult> = await client.importPublic(store, username);
     await then(store);
-    return { summary, calls, repositories: unwrap(await store.all()) };
+    return { summary, calls, repositories: unwrap(await store.all()).data };
   } finally {
     store.close();
   }
@@ -777,14 +790,16 @@ test('an import by username that cannot be read completely saves nothing and say
 });
 
 test('an import by username never marks a repository unavailable, and follows renames', async (): Promise<void> => {
-  const basis: Pick<core.Repo, 'decisionBasis'> = { decisionBasis: core.decisionSnapshot(local(9, 'x')) };
+  const basis: Pick<core.Repo, 'decisionBasis'> = {
+    decisionBasis: core.decisionSnapshot(local(9, 'x'), Date.now(), { starThreshold: 2, settled: false }),
+  };
   const before: core.Repo[] = [
     local(1, 'old-name', basis),
     local(2, 'private', { visibility: 'private', ...basis }),
     local(3, 'deleted', basis),
     local(4, 'gone', { unavailable: true, ...basis }),
-    core.normalizeRepo({ owner: 'example', name: 'by-hand', notes: 'Mine', priority: 5 }),
-    core.normalizeRepo({ id: 'demo-1', owner: 'example', name: 'demo' }),
+    repository({ owner: 'example', name: 'by-hand', notes: 'Mine', priority: 5 }).data,
+    repository({ id: 'demo-1', owner: 'example', name: 'demo' }).data,
   ];
   const { summary, repositories }: ImportRun = await importPublic(
     [[publicRepo(1, 'new-name'), publicRepo(4, 'gone'), publicRepo(5, 'by-hand')]],
@@ -804,8 +819,8 @@ test('an import by username never marks a repository unavailable, and follows re
       ['gh-5', 'by-hand', false, 'Mine'],
     ],
   );
-  assert.equal(present(core.findRepo(repositories, 'gh-2')).visibility, 'private');
-  assert.equal(present(core.findRepo(repositories, 'gh-5')).priority, 5);
+  assert.equal(present(portfolio(...repositories).find('gh-2')).data.visibility, 'private');
+  assert.equal(present(portfolio(...repositories).find('gh-5')).data.priority, 5);
 });
 
 test('a known own star stays known only while the number of stars is the same', async (): Promise<void> => {

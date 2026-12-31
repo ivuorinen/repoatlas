@@ -10,7 +10,12 @@ export interface Point {
   at: number;
   value: number;
   detail: string;
-  parts?: number[]; // What `value` is the sum of, from the bottom up.
+}
+// One per part of a stack, from the bottom up.
+type Parts<Item> = readonly [Item, ...Item[]];
+// `value` is the sum of the parts.
+export interface StackedPoint extends Point {
+  parts: Parts<number>;
 }
 // Versions that came out in one week, drawn above the line. `version` is the roundest of them.
 export interface Mark {
@@ -18,14 +23,21 @@ export interface Mark {
   version: string;
   more: number;
 }
-export interface Chart {
-  kind: 'line' | 'bars' | 'stack';
+interface Labels {
   unit: [one: string, many: string];
   columns: string[]; // Of the table with the same numbers.
-  parts?: string[]; // The names of the parts, in their order.
-  points: Point[];
   marks: Mark[];
 }
+interface PlainChart extends Labels {
+  kind: 'line' | 'bars';
+  points: Point[];
+}
+export interface StackedChart extends Labels {
+  kind: 'stack';
+  parts: Parts<string>; // Their names.
+  points: StackedPoint[];
+}
+export type Chart = PlainChart | StackedChart;
 // Where the points are, for reading them with the pointer or the keyboard.
 export interface Drawing {
   svg: string;
@@ -35,11 +47,7 @@ export interface Drawing {
 
 type Place = Pick<Point, 'label' | 'at'>;
 // A point with its place in the drawing.
-interface Spot extends Point {
-  index: number;
-  x: number;
-  y: number;
-}
+type Spot = (Point | StackedPoint) & { index: number; x: number; y: number };
 
 const day: number = 86400000;
 const format = (options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat =>
@@ -106,7 +114,7 @@ export function releasesChart(releases: readonly core.Release[]): Chart {
 }
 
 // How many issues or PRs were opened in each week, by the people of the repository, by others and by bots.
-export function openedChart(weeks: core.OpenedWeek[], unit: Chart['unit']): Chart {
+export function openedChart(weeks: core.OpenedWeek[], unit: Chart['unit']): StackedChart {
   return {
     kind: 'stack',
     unit,
@@ -114,7 +122,7 @@ export function openedChart(weeks: core.OpenedWeek[], unit: Chart['unit']): Char
     parts: ['Internal', 'External', 'Automated'],
     marks: [],
     points: weeks.map(
-      ({ start, internal, external, automated }: core.OpenedWeek): Point => ({
+      ({ start, internal, external, automated }: core.OpenedWeek): StackedPoint => ({
         ...weekOf(Date.parse(start)),
         value: internal + external + automated,
         parts: [internal, external, automated],
@@ -168,7 +176,7 @@ export function draw({ kind, points, marks }: Chart, width: number): Drawing {
   const from: number = (points[0]?.at ?? 0) - 3.5 * day;
   const across = (at: number): number => left + ((right - left) * (at - from)) / (points.length * 7 * day);
   const spots: Spot[] = points.map(
-    (point: Point, index: number): Spot => ({
+    (point: Point | StackedPoint, index: number): Spot => ({
       ...point,
       index,
       x: kind === 'bars' ? left + slot * (index + 0.5) : across(point.at),
@@ -298,7 +306,7 @@ export function draw({ kind, points, marks }: Chart, width: number): Drawing {
     };
     for (const point of spots) {
       const height: number = floor - point.y;
-      if (!point.parts) {
+      if (!('parts' in point)) {
         if (height > 0) column('chart-bar', point, floor, height, 4);
         continue;
       }
@@ -352,15 +360,15 @@ export function table({ columns, points }: Chart): string {
     [...points]
       .reverse()
       .map(
-        ({ label, value, parts, detail }: Point): string =>
+        (point: Point | StackedPoint): string =>
           '<tr><th scope="row">' +
-          core.escapeHtml(label) +
+          core.escapeHtml(point.label) +
           '</th>' +
-          (parts
-            ? [...parts, value]
+          ('parts' in point
+            ? [...point.parts, point.value]
                 .map((number: number): string => '<td class="number">' + plain.format(number) + '</td>')
                 .join('')
-            : '<td>' + plain.format(value) + '</td><td>' + core.escapeHtml(detail || '—') + '</td>') +
+            : '<td>' + plain.format(point.value) + '</td><td>' + core.escapeHtml(point.detail || '—') + '</td>') +
           '</tr>',
       )
       .join('') +

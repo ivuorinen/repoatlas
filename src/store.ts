@@ -1,6 +1,6 @@
 import type { JsonObject, JsonValue } from 'type-fest';
 import * as core from './core.ts';
-import type { Notice, Task } from './notices.ts';
+import type { Notice, NoticeText, Task } from './notices.ts';
 import { attempt, fail, ok, type Failed, type Result } from './result.ts';
 
 // IndexedDB answers through events. These turn one request, and one whole transaction, into a promise. A failure of the
@@ -26,11 +26,11 @@ async function ask<Value>(run: () => IDBRequest<Value>): Promise<Result<Value>> 
 // Versions before IndexedDB saved to localStorage. These two only read it: with the old data in place, such a version
 // still works. null means that nothing was saved. Damaged data is a failure, so that it does not pass for an empty
 // portfolio.
-export function oldRepos(storage: Pick<Storage, 'getItem'>): Result<core.Repo[] | null> {
+export function oldRepos(storage: Pick<Storage, 'getItem'>): Result<core.Portfolio | null> {
   const saved: string | null = storage.getItem('repoatlas.portfolio.v1');
   if (saved === null) return ok(null);
   const data: Result<JsonValue> = core.parseJson(saved);
-  return data.ok ? core.parsePortfolio(data.value) : data;
+  return data.ok ? core.Portfolio.parse(data.value) : data;
 }
 // The accounts are only a preference, so damaged ones count as none.
 export function oldAccounts(storage: Pick<Storage, 'getItem'>): string[] {
@@ -44,14 +44,16 @@ function parseTask(value: JsonValue | undefined): Task | null {
   const { job, account, user, ids }: JsonObject = value;
   if (job === 'sync' && typeof account === 'string') return { job, account };
   if (job === 'import' && typeof user === 'string') return { job, user };
-  return job === 'refresh' ? { job, ids: core.textsOf(ids) } : null;
+  return job === 'refresh' ? { job, ids: core.textsOf(ids).filter(core.isRepoId) } : null;
 }
 function parseNotice(value: JsonValue): Result<Notice> {
   if (!core.isObject(value)) return fail('invalid', 'Invalid notification.');
   const { id, at, message, error, read, retry }: core.Unchecked<Notice> = value;
   if (typeof id !== 'string' || typeof at !== 'number' || typeof message !== 'string')
     return fail('invalid', 'Invalid notification.');
-  return ok({ id, at, message, error: error === true, read: read === true, retry: parseTask(retry) });
+  const task: Task | null = parseTask(retry);
+  const base: NoticeText = { id, at, message, read: read === true };
+  return ok(task ? { ...base, error: true, retry: task } : { ...base, error: error === true, retry: null });
 }
 
 // A Map kept in the database. `get` has only the addresses that answered 404, where one that cannot be read counts as
@@ -62,22 +64,43 @@ export interface Keyed<Value> {
   set(key: string, value: Value): Promise<Result<void>>;
   delete(key: string): Promise<Result<void>>;
 }
-// A list kept in the database. `update` is the only way to change one. `replace` is for a backup: it writes a whole new
-// list without looking at the saved one, so it also works when that is damaged.
-export interface List<Item> {
-  all(): Promise<Result<Item[]>>;
-  update(change: (items: readonly Item[]) => Item[] | Failed): Promise<Result<Item[]>>;
-  replace(items: Item[]): Promise<Result<Item[]>>;
+// A list kept in the database, as a whole: the portfolio, or the notifications. `update` is the only way to change one.
+// `replace` is for a backup: it writes a whole new list without looking at the saved one, so it also works when that is
+// damaged.
+export interface List<Whole> {
+  all(): Promise<Result<Whole>>;
+  update(change: (current: Whole) => Result<Whole>): Promise<Result<Whole>>;
+  replace(next: Whole): Promise<Result<Whole>>;
 }
-export interface Store extends List<core.Repo> {
-  notices: List<Notice>;
+export interface Store extends List<core.Portfolio> {
+  notices: List<readonly Notice[]>;
   onChange(run: () => void): void;
   missing: Keyed<number>;
   accounts: Keyed<true>;
   dismissed: Keyed<true>;
   close(): void;
 }
-// An entry of a list, with the id and the text it is saved as.
+// How a list is saved: `parse` checks one saved entry, `data` gives what is saved of one, and `join` and `split` turn the
+// entries into the whole list and back.
+interface Form<Item, Whole> {
+  parse(saved: JsonValue): Result<Item>;
+  data(item: Item): { readonly id: string };
+  join(items: readonly Item[]): Result<Whole>;
+  split(whole: Whole): readonly Item[];
+}
+const portfolioForm: Form<core.Repository, core.Portfolio> = {
+  parse: core.Repository.parse,
+  data: ({ data }: core.Repository): core.Repo => data,
+  join: core.Portfolio.of,
+  split: ({ repositories }: core.Portfolio): readonly core.Repository[] => repositories,
+};
+const noticesForm: Form<Notice, readonly Notice[]> = {
+  parse: parseNotice,
+  data: (notice: Notice): Notice => notice,
+  join: ok,
+  split: (notices: readonly Notice[]): readonly Notice[] => notices,
+};
+// An entry of a list, its id and the text it is saved as.
 interface Entry<Item> {
   id: string;
   text: string;
@@ -85,7 +108,7 @@ interface Entry<Item> {
 }
 // What a new database starts with.
 export interface Contents {
-  repos: core.Repo[];
+  portfolio: core.Portfolio;
   accounts: string[];
 }
 
@@ -112,7 +135,7 @@ export async function openStore(first: () => Result<Contents>): Promise<Result<S
         opening.transaction?.abort();
         return;
       }
-      for (const repo of contents.value.repos) repos.put(repo);
+      for (const repo of contents.value.portfolio.data) repos.put(repo);
       for (const account of contents.value.accounts) accounts.put(true, account);
     };
     return opening;
@@ -164,17 +187,11 @@ export async function openStore(first: () => Result<Contents>): Promise<Result<S
     };
   };
 
-  // A list kept in the database: the repositories, and the notifications. `update` is the only way to change one.
   // Reading and writing in one transaction means that no other tab or worker can save in between, so nobody overwrites
   // anyone. `change` returns the new list, with new objects for the entries it changes, or a failure. It cannot wait
   // for anything: the transaction would close meanwhile. Everything is worked out before the first write, so a failure
-  // saves nothing. `parse` checks a saved entry, `clean` a changed one, and `check` the whole list.
-  const listed = <Item extends { id: string }>(
-    name: string,
-    parse: (saved: JsonValue) => Result<Item>,
-    clean: (item: Item) => Item = (item: Item): Item => item,
-    check: (items: Item[]) => Result<Item[]> = ok,
-  ): List<Item> => {
+  // saves nothing.
+  const listed = <Item, Whole>(name: string, form: Form<Item, Whole>): List<Whole> => {
     // The entries as last read or written. One whose text is still the same keeps its object and is not checked again,
     // so a different object means a real change.
     let known: Map<string, Entry<Item>> = new Map();
@@ -182,9 +199,13 @@ export async function openStore(first: () => Result<Contents>): Promise<Result<S
       known = new Map(entries.map((entry: Entry<Item>): [string, Entry<Item>] => [entry.id, entry]));
       return entries.map(({ item }: Entry<Item>): Item => item);
     };
+    const entryOf = (item: Item): Entry<Item> => {
+      const data: { readonly id: string } = form.data(item);
+      return { id: data.id, text: JSON.stringify(data), item };
+    };
     // A damaged entry fails the whole list, because leaving it out would look like a loss, and a change would then
     // remove it.
-    function read(saved: JsonValue[]): Result<Item[]> {
+    function read(saved: JsonValue[]): Result<Whole> {
       const entries: Entry<Item>[] = [];
       for (const value of saved) {
         if (!core.isObject(value) || typeof value.id !== 'string')
@@ -192,11 +213,12 @@ export async function openStore(first: () => Result<Contents>): Promise<Result<S
         const id: string = value.id;
         const text: string = JSON.stringify(value);
         const old: Entry<Item> | undefined = known.get(id);
-        const item: Result<Item> = old?.text === text ? ok(old.item) : parse(value);
+        const item: Result<Item> = old?.text === text ? ok(old.item) : form.parse(value);
         if (!item.ok) return fail('damaged', 'The saved entry ' + id + ' is damaged. ' + item.failure.message);
         entries.push({ id, text, item: item.value });
       }
-      return ok(remember(entries));
+      const whole: Result<Whole> = form.join(remember(entries));
+      return whole.ok ? whole : fail('damaged', 'The saved list is damaged. ' + whole.failure.message);
     }
     const begin = (): Promise<Result<IDBTransaction>> =>
       attempt((): IDBTransaction => db.transaction(name, 'readwrite'), 'storage');
@@ -208,32 +230,28 @@ export async function openStore(first: () => Result<Contents>): Promise<Result<S
       const saved: Result<void> = await done;
       return written.ok ? saved : written;
     }
-    const entryOf = (item: Item): Entry<Item> => ({ id: item.id, text: JSON.stringify(item), item });
     return {
-      async all(): Promise<Result<Item[]>> {
+      async all(): Promise<Result<Whole>> {
         const saved: Result<JsonValue[]> = await ask(
           (): IDBRequest<JsonValue[]> => db.transaction(name).objectStore(name).getAll(),
         );
         return saved.ok ? read(saved.value) : saved;
       },
-      async update(change: (items: readonly Item[]) => Item[] | Failed): Promise<Result<Item[]>> {
+      async update(change: (current: Whole) => Result<Whole>): Promise<Result<Whole>> {
         const begun: Result<IDBTransaction> = await begin();
         if (!begun.ok) return begun;
         const records: IDBObjectStore = begun.value.objectStore(name);
         const saved: Result<JsonValue[]> = await answered(records.getAll());
-        const before: Result<Item[]> = saved.ok ? read(saved.value) : saved;
+        const before: Result<Whole> = saved.ok ? read(saved.value) : saved;
         if (!before.ok) return before;
         const left: Map<string, Entry<Item>> = new Map(known);
-        const given: Item[] | Failed = change(before.value);
-        if (!Array.isArray(given)) return given;
-        const after: Result<Item[]> = check(
-          given.map((item: Item): Item => (left.get(item.id)?.item === item ? item : clean(item))),
-        );
+        const after: Result<Whole> = change(before.value);
         if (!after.ok) return after;
         const changed: Item[] = [];
-        const entries: Entry<Item>[] = after.value.map((item: Item): Entry<Item> => {
-          const old: Entry<Item> | undefined = left.get(item.id);
-          left.delete(item.id);
+        const entries: Entry<Item>[] = form.split(after.value).map((item: Item): Entry<Item> => {
+          const { id }: { readonly id: string } = form.data(item);
+          const old: Entry<Item> | undefined = left.get(id);
+          left.delete(id);
           if (old?.item === item) return old;
           const entry: Entry<Item> = entryOf(item);
           if (old?.text === entry.text) return old;
@@ -241,34 +259,34 @@ export async function openStore(first: () => Result<Contents>): Promise<Result<S
           return entry;
         });
         const written: Result<void> = await finish(begun.value, (): void => {
-          for (const item of changed) records.put(item);
+          for (const item of changed) records.put(form.data(item));
           for (const id of left.keys()) records.delete(id);
         });
         if (!written.ok) return written;
         if (changed.length || left.size) channel.postMessage('changed');
-        return ok(remember(entries));
+        return form.join(remember(entries));
       },
-      async replace(given: Item[]): Promise<Result<Item[]>> {
-        const items: Result<Item[]> = check(given);
-        if (!items.ok) return items;
+      async replace(next: Whole): Promise<Result<Whole>> {
         const begun: Result<IDBTransaction> = await begin();
         if (!begun.ok) return begun;
         const records: IDBObjectStore = begun.value.objectStore(name);
+        const entries: Entry<Item>[] = form.split(next).map(entryOf);
         const written: Result<void> = await finish(begun.value, (): void => {
           records.clear();
-          for (const item of items.value) records.put(item);
+          for (const { item } of entries) records.put(form.data(item));
         });
         if (!written.ok) return written;
         channel.postMessage('changed');
-        return ok(remember(items.value.map(entryOf)));
+        remember(entries);
+        return ok(next);
       },
     };
   };
 
   const mark = (value: JsonValue | undefined): true | undefined => (value === true ? value : undefined);
   return ok({
-    ...listed<core.Repo>('repos', core.parseRepository, core.normalizeRepo, core.checkUnique),
-    notices: listed<Notice>('notices', parseNotice),
+    ...listed('repos', portfolioForm),
+    notices: listed('notices', noticesForm),
     // Runs after a change made anywhere else: another tab, or the worker.
     onChange(run: () => void): void {
       channel.onmessage = run;

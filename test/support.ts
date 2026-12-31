@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
 import type { JsonObject, JsonValue } from 'type-fest';
-import { isObject, parseJson, textOf, type RepoInput, type Slug } from '../src/core.ts';
+import {
+  isObject,
+  isRepoId,
+  parseJson,
+  Portfolio,
+  Repository,
+  textOf,
+  type Repo,
+  type RepoId,
+  type RepoInput,
+  type Slug,
+} from '../src/core.ts';
 import type { Failure, Result } from '../src/result.ts';
 
 // The value of something that has to succeed.
@@ -25,6 +36,23 @@ export function present<Value>(value: Value | null | undefined): Value {
 
 // What a test says about a repository. The name has to be valid; the rest is checked like any input.
 export type Fields = RepoInput & Partial<Slug>;
+// The only way to a repository is the one that saved and imported data takes.
+export const repository = (fields: Fields): Repository => unwrap(Repository.parse(fields));
+export const portfolio = (...items: Fields[]): Portfolio => unwrap(Portfolio.parse(items));
+// A change to a saved portfolio, from the list that a test wants after it. An entry that is not changed stays the same.
+export const changed =
+  (change: (repos: readonly Repo[]) => readonly Fields[]): ((current: Portfolio) => Result<Portfolio>) =>
+  ({ data, repositories }: Portfolio): Result<Portfolio> =>
+    Portfolio.of(
+      change(data).map(
+        (fields: Fields): Repository =>
+          repositories.find((item: Repository): boolean => item.data === fields) ?? repository(fields),
+      ),
+    );
+export function repoId(text: string): RepoId {
+  if (!isRepoId(text)) assert.fail('Not an id: ' + text);
+  return text;
+}
 
 // What a stub answers: anything that JSON.stringify() can write.
 export type Content = object | string | number | boolean | null;
