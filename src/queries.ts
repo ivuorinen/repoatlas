@@ -10,7 +10,7 @@ type Tada = ReturnType<
 >;
 // Types only: at run time a document is its query string, so gql.tada never ships. This is the one claim that the
 // compiler cannot check.
-// biome-ignore-start lint/plugin: gql.tada reads the types from the text. Written by hand they would repeat it.
+// biome-ignore-start lint/plugin/types: gql.tada reads the types from the text. Written by hand they would repeat it.
 // type-coverage:ignore-next-line
 const graphql: Tada = ((source: string, fragments: string[] = []): string =>
   [source, ...fragments].join('\n')) as unknown as Tada;
@@ -72,7 +72,7 @@ export const issuesOpened = graphql(
 export const pullsOpened = graphql(
   `query PullsOpened($owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) { fullDatabaseId page: pullRequests(first: 100, after: $after, orderBy: { field: CREATED_AT, direction: DESC }) { ${dated} } } }`,
 );
-// biome-ignore-end lint/plugin: the types below are written.
+// biome-ignore-end lint/plugin/types: the types below are written.
 
 export type Metrics = ResultOf<typeof metrics>;
 // The answer of one alias of the metrics query.

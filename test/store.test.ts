@@ -224,15 +224,27 @@ test('a backup replaces everything, also a list with a damaged entry', async ():
   await settle();
   assert.equal(told, 1);
 });
-test('a damaged saved notification is named and does not hide the repositories', async (): Promise<void> => {
+test('a damaged saved notification is left out and does not keep the others from being changed', async (): Promise<void> => {
   const store: Store = await open(seed(repo('a', 1)));
   unwrap(await store.notices.update((): Result<Notice[]> => ok([notice('n1')])));
-  await damage('notices', { id: 'n2', at: 'yesterday' });
-  failsAs(await store.notices.all(), 'damaged', /^The saved entry n2 is damaged\. Invalid notification\.$/);
+  // The last two are numbers, but no time that a calendar has.
+  const damaged: object[] = [
+    { id: 'n2', at: 'yesterday' },
+    { ...notice('n3'), message: 5 },
+    { ...notice('n4'), id: 4 },
+    { ...notice('n5'), at: NaN },
+    { ...notice('n6'), at: 8.64e15 + 1 },
+  ];
+  for (const entry of damaged) await damage('notices', entry);
+  assert.deepEqual(unwrap(await store.notices.all()), [notice('n1')]);
+  unwrap(await store.notices.update((list: readonly Notice[]): Result<Notice[]> => ok([...list, notice('n7')])));
+  assert.deepEqual(unwrap(await store.notices.all()), [notice('n1'), notice('n7')]);
+  // An older version leaves what a newer one saved for that one.
+  assert.equal((await kept('notices')).length, 2 + damaged.length);
   assert.deepEqual(ids(unwrap(await store.all()).data), ['gh-1']);
   // Another form of retry than this version knows is dropped, not refused.
   await damage('notices', { ...notice('n2'), retry: { job: 'unknown' } });
-  assert.deepEqual(unwrap(await store.notices.all()), [notice('n1'), notice('n2')]);
+  assert.deepEqual(unwrap(await store.notices.all()), [notice('n1'), notice('n2'), notice('n7')]);
 });
 
 test('other tabs are told about a change, and only when something changed', async (): Promise<void> => {

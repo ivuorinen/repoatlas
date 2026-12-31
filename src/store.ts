@@ -49,7 +49,13 @@ function parseTask(value: JsonValue | undefined): Task | null {
 function parseNotice(value: JsonValue): Result<Notice> {
   if (!core.isObject(value)) return fail('invalid', 'Invalid notification.');
   const { id, at, message, error, read, retry }: core.Unchecked<Notice> = value;
-  if (typeof id !== 'string' || typeof at !== 'number' || typeof message !== 'string')
+  // Not every number is a time that a date can show.
+  if (
+    typeof id !== 'string' ||
+    typeof at !== 'number' ||
+    Number.isNaN(new Date(at).getTime()) ||
+    typeof message !== 'string'
+  )
     return fail('invalid', 'Invalid notification.');
   const task: Task | null = parseTask(retry);
   const base: NoticeText = { id, at, message, read: read === true };
@@ -81,20 +87,25 @@ export interface Store extends List<core.Portfolio> {
   close(): void;
 }
 // How a list is saved: `parse` checks one saved entry, `data` gives what is saved of one, and `join` and `split` turn
-// the entries into the whole list and back.
+// the entries into the whole list and back. A damaged entry fails the whole list, because leaving it out would look
+// like a loss, and it may still be rescued. `optional` leaves it out instead, and in the database as it is.
 interface Form<Item, Whole> {
+  readonly optional: boolean;
   parse(saved: JsonValue): Result<Item>;
   data(item: Item): { readonly id: string };
   join(items: readonly Item[]): Result<Whole>;
   split(whole: Whole): readonly Item[];
 }
 const portfolioForm: Form<core.Repository, core.Portfolio> = {
+  optional: false,
   parse: core.Repository.parse,
   data: ({ data }: core.Repository): core.Repo => data,
   join: core.Portfolio.of,
   split: ({ repositories }: core.Portfolio): readonly core.Repository[] => repositories,
 };
+// One notification that cannot be read must not keep the app from recording the next.
 const noticesForm: Form<Notice, readonly Notice[]> = {
+  optional: true,
   parse: parseNotice,
   data: (notice: Notice): Notice => notice,
   join: ok,
@@ -203,19 +214,24 @@ export async function openStore(first: () => Result<Contents>): Promise<Result<S
       const data: { readonly id: string } = form.data(item);
       return { id: data.id, text: JSON.stringify(data), item };
     };
-    // A damaged entry fails the whole list, because leaving it out would look like a loss, and a change would then
-    // remove it.
+    function readEntry(value: JsonValue): Result<Entry<Item>> {
+      if (!core.isObject(value) || typeof value.id !== 'string')
+        return fail('damaged', 'A saved entry has no valid id.');
+      const id: string = value.id;
+      const text: string = JSON.stringify(value);
+      const old: Entry<Item> | undefined = known.get(id);
+      if (old?.text === text) return ok(old);
+      const item: Result<Item> = form.parse(value);
+      return item.ok
+        ? ok({ id, text, item: item.value })
+        : fail('damaged', 'The saved entry ' + id + ' is damaged. ' + item.failure.message);
+    }
     function read(saved: JsonValue[]): Result<Whole> {
       const entries: Entry<Item>[] = [];
       for (const value of saved) {
-        if (!core.isObject(value) || typeof value.id !== 'string')
-          return fail('damaged', 'A saved entry has no valid id.');
-        const id: string = value.id;
-        const text: string = JSON.stringify(value);
-        const old: Entry<Item> | undefined = known.get(id);
-        const item: Result<Item> = old?.text === text ? ok(old.item) : form.parse(value);
-        if (!item.ok) return fail('damaged', 'The saved entry ' + id + ' is damaged. ' + item.failure.message);
-        entries.push({ id, text, item: item.value });
+        const entry: Result<Entry<Item>> = readEntry(value);
+        if (entry.ok) entries.push(entry.value);
+        else if (!form.optional) return entry;
       }
       const whole: Result<Whole> = form.join(remember(entries));
       return whole.ok ? whole : fail('damaged', 'The saved list is damaged. ' + whole.failure.message);

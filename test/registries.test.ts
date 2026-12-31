@@ -237,6 +237,15 @@ test('no downloads, an unknown package and a failed request are different answer
   assert.deepEqual([invalid.result, invalid.calls.length], ['Invalid package name.', 0]);
 });
 
+test('a Packagist package without any version has no numbers, which is no error', async (): Promise<void> => {
+  // PHP writes a map without entries as a list.
+  const { result, missing }: Run = await history('packagist', 'example/project', '2026-12-23T10:00:00Z', {
+    'https://packagist.org/packages/example/project.json': { package: { versions: [] } },
+    'https://packagist.org/packages/example/project/stats/all.json': { labels: [], values: [] },
+  });
+  assert.deepEqual([result, missing.size], [{ weeks: [], versions: [] }, 0]);
+});
+
 test('an answer in another form than the registry promises is an error that says so', async (): Promise<void> => {
   const range: string = 'https://api.npmjs.org/downloads/range/';
   const stats: string = 'https://packagist.org/packages/example/project/stats/all.json';
@@ -249,6 +258,14 @@ test('an answer in another form than the registry promises is an error that says
     ['npm', { ...npm(old), 'https://registry.npmjs.org/': { versions: { '1.0.0': {} }, time: 'now' } }],
     ['packagist', { ...known, [stats]: { labels: 'days', values: {} } }],
     ['packagist', { ...known, [stats]: { labels: ['2026-12-01'], values: { 'example/project': 5 } } }],
+    ['packagist', { ...known, [stats]: { labels: [], values: ['2026-12-01'] } }],
+    [
+      'packagist',
+      {
+        'https://packagist.org/packages/example/project.json': { package: { versions: ['1.0.0'] } },
+        [stats]: { labels: [], values: {} },
+      },
+    ],
     ['packagist', { 'https://packagist.org/packages/example/project.json': { package: 'text' } }],
   ];
   for (const [registry, routes] of cases) {

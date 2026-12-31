@@ -5,17 +5,18 @@ rumdl = "0.4.4"
 arbitre = "3.2.0"
 prek = "0.6.2"
 
+# `git grep -lz .` names the tracked files. Unlike `git ls-files`, it leaves out one whose deletion is not staged yet.
 [tasks.lint]
 description = "Check the Markdown files and the GitHub Actions workflow"
 run = [
-  "git ls-files -z '*.md' | xargs -0 rumdl check --deny-config-warnings",
+  "git grep -lz . '*.md' | xargs -0 rumdl check --deny-config-warnings",
   "arbitre --strict-exit",
 ]
 
 [tasks.lint-fix]
-description = "Format all files and apply the safe fixes; fails when something is left to fix by hand"
+description = "Format all tracked files and apply the safe fixes; fails when something is left to fix by hand"
 run = [
-  "npm run format",
-  "git ls-files -z '*.md' | xargs -0 rumdl check --fix --deny-config-warnings",
+  "git grep -lz . | xargs -0 npm run format --",
+  "git grep -lz . '*.md' | xargs -0 rumdl check --fix --deny-config-warnings",
   "arbitre --strict-exit --fix",
 ]

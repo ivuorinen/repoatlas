@@ -87,6 +87,9 @@ export interface Missing {
 const { day, week, monday, isoDate: date }: typeof core = core;
 
 const when = (value: JsonValue | undefined): number => (typeof value === 'string' ? Date.parse(value) : NaN);
+// A map from Packagist. PHP writes one without entries as a list.
+const mapOf = (value: JsonValue): JsonObject | null =>
+  core.isObject(value) ? value : core.isList(value) && !value.length ? {} : null;
 const unexpected = (from: string): Failed => fail('invalid', from + ' returned an unexpected response.');
 
 // What a package.json or composer.json says. A broken one says nothing.
@@ -335,11 +338,13 @@ export function createRegistries(fetcher: typeof fetch, missing: Missing, again:
     if (!answer.value) return ok(null);
     const { labels = [], values = {} }: core.Unchecked<PackagistStats> = statistics.value ?? {};
     const { versions = {} }: core.Unchecked<PackagistPackage> = answer.value;
-    const counts: JsonValue | undefined = core.isObject(values) ? (values[name] ?? []) : undefined;
-    if (!core.isList(labels) || !core.isList(counts) || !core.isObject(versions)) return unexpected('Packagist');
+    const released: JsonObject | null = mapOf(versions);
+    const series: JsonObject | null = mapOf(values);
+    const counts: JsonValue = series?.[name] ?? [];
+    if (!released || !series || !core.isList(labels) || !core.isList(counts)) return unexpected('Packagist');
     return ok({
       days: labels.map((label: JsonValue, index: number): Day => ({ label, count: counts[index] })),
-      released: Object.entries(versions).map(
+      released: Object.entries(released).map(
         ([version, details]: [string, JsonValue]): Released => ({
           name: version,
           at: when(core.isObject(details) ? details.time : undefined),
