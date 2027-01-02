@@ -24,10 +24,10 @@ import {
   newest,
   record,
   type Notice,
-  type Outcome,
   type Place,
   type Task,
   type ImportTask,
+  type Told,
 } from './notices.ts';
 import { fail, guard, ok, type Done, type Failed, type Failure, type Result } from './result.ts';
 import { oldAccounts, oldRepos, openStore, type Contents, type Store } from './store.ts';
@@ -166,8 +166,9 @@ const views: Readonly<Record<core.View, ViewTexts>> = {
   ],
 };
 
-function examples(): core.Repo[] {
-  const data: (core.RepoInput & core.Slug)[] = [
+// What a new portfolio starts with.
+function examples(): Result<core.Portfolio> {
+  return core.Portfolio.parse([
     {
       id: 'demo-1',
       owner: 'acme-labs',
@@ -250,14 +251,12 @@ function examples(): core.Repo[] {
       language: 'Go',
       notes: 'Example data: check dependencies before archiving.',
     },
-  ];
-  return data.map(core.normalizeRepo);
+  ]);
 }
 
 const clock = (at: number): string => new Date(at).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
-// The saved repositories as last read. Only save(), start() and load() replace this list; nothing edits it in place.
-let repos: core.Repo[] = [];
-let notices: Notice[] = []; // The saved notifications as last read, newest first.
+let portfolio: core.Portfolio = core.Portfolio.empty; // The saved repositories as last read.
+let notices: readonly Notice[] = []; // The saved notifications as last read, newest first.
 let view: core.View = 'overview'; // The list that is shown, or was before a repository's page opened.
 let login: string = ''; // The connected GitHub user, or '' when there is no connection.
 let options: RefreshOptions = {};
@@ -270,10 +269,15 @@ const dismissed: Set<string> = new Set();
 let shownPage: string = '';
 const opened: Promise<Result<Store>> = guard(
   (): Promise<Result<Store>> =>
-    openStore((): Done<Contents> => {
-      const saved: Result<core.Repo[] | null> = oldRepos(localStorage);
+    openStore((): Result<Contents> => {
+      const saved: Result<core.Portfolio | null> = oldRepos(localStorage);
       // Damaged data is not replaced by the examples. start() reports it.
-      return ok({ repos: saved.ok ? (saved.value ?? examples()) : [], accounts: oldAccounts(localStorage) });
+      const first: Result<core.Portfolio> = saved.ok
+        ? saved.value
+          ? ok(saved.value)
+          : examples()
+        : ok(core.Portfolio.empty);
+      return first.ok ? ok({ portfolio: first.value, accounts: oldAccounts(localStorage) }) : first;
     }),
 ).then(
   (store: Result<Store>): Result<Store> =>
@@ -293,12 +297,13 @@ const load = (): Promise<Result<void>> =>
     if (accounts.ok) syncAccounts = new Set(accounts.value);
     const closed: Result<string[]> = await store.dismissed.keys();
     if (closed.ok) for (const name of closed.value) dismissed.add(name);
-    const told: Result<Notice[]> = await store.notices.all();
+    const told: Result<readonly Notice[]> = await store.notices.all();
     if (told.ok) notices = newest(told.value);
-    const saved: Result<core.Repo[]> = await store.all();
-    if (saved.ok) repos = saved.value;
-    const all: Result<string[] | Notice[] | core.Repo[]>[] = [saved, told, closed, accounts];
-    return all.find((read: Result<string[] | Notice[] | core.Repo[]>): read is Failed => !read.ok) ?? ok(undefined);
+    const saved: Result<core.Portfolio> = await store.all();
+    if (saved.ok) portfolio = saved.value;
+    type Part = Result<string[] | readonly Notice[] | core.Portfolio>;
+    const all: Part[] = [saved, told, closed, accounts];
+    return all.find((read: Part): read is Failed => !read.ok) ?? ok(undefined);
   });
 
 // Shows what another tab or a job saved. A frame gathers a burst of changes into one update, and a hidden tab gets no
@@ -317,14 +322,10 @@ function reload(): void {
 }
 
 async function start(): Promise<void> {
-  const decided: Result<core.Repo[]> = await stored((store: Store): Promise<Result<core.Repo[]>> => {
+  const decided: Result<core.Portfolio> = await stored((store: Store): Promise<Result<core.Portfolio>> => {
     store.onChange(reload);
     // Time alone can change a decision.
-    return store.update((saved: readonly core.Repo[]): core.Repo[] => {
-      const portfolio: core.PortfolioContext = core.portfolioContext(saved);
-      const now: number = Date.now();
-      return saved.map((repo: core.Repo): core.Repo => core.reconcileDecision(repo, now, portfolio));
-    });
+    return store.update((saved: core.Portfolio): Result<core.Portfolio> => ok(saved.reconcile()));
   });
   const read: Result<void> = await load();
   render();
@@ -332,7 +333,7 @@ async function start(): Promise<void> {
   if (!decided.ok) text('storageStatus', decided.failure.message + (decided.failure.kind === 'damaged' ? restore : ''));
   else if (!read.ok) text('storageStatus', read.failure.message);
   // Repeated on every visit until there is a portfolio again, because the damaged data is still there to be rescued.
-  else if (!repos.length && !oldRepos(localStorage).ok)
+  else if (!portfolio.data.length && !oldRepos(localStorage).ok)
     text('storageStatus', 'The portfolio saved earlier could not be read and was left unchanged.' + restore);
 }
 
@@ -355,11 +356,10 @@ noticeList.addEventListener('toggle', (): void => toasts.place());
 
 // What a notification says. The repositories that failed are named by what is saved now, so one that was removed is not
 // named.
-type Told = Pick<Notice, 'message' | 'retry'>;
-function about({ message, retry }: Told): string {
+function about({ message, retry }: Pick<Notice, 'message' | 'retry'>): string {
   const names: string[] =
     retry?.job === 'refresh'
-      ? retry.ids.flatMap((id: string): core.Repo | never[] => core.findRepo(repos, id) ?? []).map(core.repoKey)
+      ? retry.ids.flatMap((id: core.RepoId): core.Repo | never[] => portfolio.find(id)?.data ?? []).map(core.repoKey)
       : [];
   if (!names.length) return message;
   return (
@@ -367,10 +367,7 @@ function about({ message, retry }: Told): string {
   );
 }
 
-interface Telling extends Pick<Outcome, 'retry' | 'error'> {
-  quiet?: boolean;
-  failure?: Failure;
-}
+type Telling = Told & { quiet?: boolean; failure?: Failure };
 const unsaved = ({ failure }: Failed): void =>
   text('storageStatus', 'The notification could not be saved. ' + failure.message);
 // The only way to tell how a job ended: shows the message and keeps it in the list of notifications, whose rules are in
@@ -387,18 +384,18 @@ async function report(
     if (!quiet) toast(failure.message, true);
     return;
   }
-  const saved: Result<Notice[]> = await stored(async (store: Store): Promise<Result<Notice[]>> => {
-    const known: Result<core.Repo[]> = await store.all();
-    if (known.ok) repos = known.value;
+  const saved: Result<readonly Notice[]> = await stored(async (store: Store): Promise<Result<readonly Notice[]>> => {
+    const known: Result<core.Portfolio> = await store.all();
+    if (known.ok) portfolio = known.value;
     const place: Place = {
       id: Date.now().toString(36) + Math.random().toString(36).slice(2),
       now: Date.now(),
       max: core.limits.notices,
       // While the list cannot be read, nobody knows which repositories are gone, so none is.
-      current: (old: string): string | undefined => (known.ok ? core.findRepo(repos, old)?.id : old),
+      current: (old: core.RepoId): core.RepoId | undefined => (known.ok ? portfolio.find(old)?.data.id : old),
     };
-    return await store.notices.update((list: readonly Notice[]): Notice[] =>
-      record(list, { ran, message, ...outcome }, place),
+    return await store.notices.update(
+      (list: readonly Notice[]): Result<readonly Notice[]> => ok(record(list, { ran, message, ...outcome }, place)),
     );
   });
   if (saved.ok) notices = saved.value;
@@ -408,7 +405,7 @@ async function report(
     ? saved.value.find((notice: Notice): boolean => notice.message === message)?.id
     : undefined;
   if (message && !quiet)
-    toasts.show(about({ message, retry: outcome.retry ?? null }), outcome.error ?? !!outcome.retry, (): void => {
+    toasts.show(about({ message, retry: outcome.retry ?? null }), !!outcome.retry || !!outcome.error, (): void => {
       if (id) readNotices(id);
     });
 }
@@ -422,7 +419,7 @@ async function reportMetrics({ asked, failed, reason }: Reading, done: string = 
   );
 }
 // None of them were read. Without a connection, disconnected() has already said why.
-async function metricsFailed(ids: string[], failure: Failure): Promise<void> {
+async function metricsFailed(ids: readonly core.RepoId[], failure: Failure): Promise<void> {
   if (!login) return;
   const task: Task = { job: 'refresh', ids };
   await report(task, 'Metrics could not be read completely. ' + failure.message, { retry: task, failure });
@@ -430,9 +427,9 @@ async function metricsFailed(ids: string[], failure: Failure): Promise<void> {
 
 // Marks one notification as read, or all of them.
 async function readNotices(id?: string): Promise<void> {
-  const saved: Result<Notice[]> = await stored(
-    (store: Store): Promise<Result<Notice[]>> =>
-      store.notices.update((list: readonly Notice[]): Notice[] => markRead(list, id)),
+  const saved: Result<readonly Notice[]> = await stored(
+    (store: Store): Promise<Result<readonly Notice[]>> =>
+      store.notices.update((list: readonly Notice[]): Result<readonly Notice[]> => ok(markRead(list, id))),
   );
   if (saved.ok) notices = saved.value;
   else unsaved(saved);
@@ -440,9 +437,9 @@ async function readNotices(id?: string): Promise<void> {
 }
 
 // Shows what was saved, or says why it was not. Returns whether it was.
-function settle(saved: Result<core.Repo[]>): boolean {
+function settle(saved: Result<core.Portfolio>): boolean {
   if (saved.ok) {
-    repos = saved.value;
+    portfolio = saved.value;
     text('storageStatus', 'Saved in this browser · ' + clock(Date.now()));
   } else {
     const { kind, message }: Failure = saved.failure;
@@ -453,10 +450,10 @@ function settle(saved: Result<core.Repo[]>): boolean {
   render();
   return saved.ok;
 }
-// `change` gets the repositories as they are now, which can be newer than `repos` when another tab is open.
-type Change = (repos: readonly core.Repo[]) => core.Repo[] | Failed;
+// `change` gets the portfolio as it is now, which can be newer than `portfolio` when another tab is open.
+type Change = (current: core.Portfolio) => Result<core.Portfolio>;
 const save = async (change: Change): Promise<boolean> =>
-  settle(await stored((store: Store): Promise<Result<core.Repo[]>> => store.update(change)));
+  settle(await stored((store: Store): Promise<Result<core.Portfolio>> => store.update(change)));
 
 // What this page is running now, by the data-action of the button that shows it. A single refresh is `refresh:{id}`.
 const running: Set<string> = new Set();
@@ -513,14 +510,6 @@ function disconnected(message: string, error: boolean = false): void {
   else toast(message);
 }
 
-// A decision the user makes: one of the four, or undefined to follow the recommendation again.
-function decide(repo: core.Repo, choice: core.Decision | undefined, portfolio: core.PortfolioContext): core.Repo {
-  const now: number = Date.now();
-  if (choice) return core.setDecision(repo, choice, 'manual', '', now, portfolio);
-  const recommendation: core.Recommendation = core.recommendDecision(repo, now, portfolio);
-  return core.setDecision(repo, recommendation.decision, 'automatic', recommendation.reason, now, portfolio);
-}
-
 async function setAutoSync(account: string, on: boolean): Promise<void> {
   if (on) syncAccounts.add(account);
   else syncAccounts.delete(account);
@@ -571,7 +560,8 @@ function reading<Name extends 'history' | 'opened'>(name: Name, ...args: Calls[N
   });
   return 'loading';
 }
-function readingsOf({ id, registry, packageName, unavailable }: core.Repo): PageCharts {
+function readingsOf(repo: core.Repo): PageCharts {
+  const { id, unavailable }: core.Repo = repo;
   if (id.startsWith('demo-')) return {};
   // What was read stays when the connection is closed. A failure does not: only a new connection can help then.
   const work = (kind: OpenedKind): Opened => {
@@ -579,7 +569,7 @@ function readingsOf({ id, registry, packageName, unavailable }: core.Repo): Page
     return login || known === 'loading' || known?.ok ? reading('opened', id, kind) : 'offline';
   };
   return {
-    ...(registry !== 'none' && packageName ? { history: reading('history', registry, packageName) } : {}),
+    ...(repo.registry === 'none' ? {} : { history: reading('history', repo.registry, repo.packageName) }),
     ...(unavailable ? {} : { issues: work('issues'), pulls: work('pulls') }),
   };
 }
@@ -604,6 +594,7 @@ function fitBar(): void {
 new ResizeObserver(fitBar).observe(bar);
 
 function render(): void {
+  const repos: readonly core.Repo[] = portfolio.data;
   const inView = (name: core.View): core.Repo[] => repos.filter((repo: core.Repo): boolean => core.inView(repo, name));
   const active: core.Repo[] = inView('overview');
   const unavailable: number = inView('unavailable').length;
@@ -615,7 +606,7 @@ function render(): void {
     if (!routed && !help) leavePage();
   }
   const meta: ViewTexts = views[view];
-  const current: core.Repo | null | undefined = routed ? core.findRepo(repos, routeId()) : null;
+  const current: core.Repo | null | undefined = routed ? portfolio.find(routeId())?.data : null;
   if (routed && !current) {
     toast('Repository not found.', true);
     leavePage();
@@ -687,9 +678,9 @@ function render(): void {
   const selected: core.Repo[] = core.selectRepos(repos, {
     view,
     query: field('searchInput').value,
-    decision: field('decisionFilter').value,
-    health: field('healthFilter').value,
-    sort: field('sortSelect').value,
+    decision: core.oneOf(core.decisions, field('decisionFilter').value) ?? null,
+    status: core.oneOf(core.statuses, field('healthFilter').value) ?? null,
+    sort: core.oneOf(core.sorts, field('sortSelect').value) ?? 'priority',
     hiddenTypes: $('typeFilter', TypeFilter).off,
   });
   $('typeFilter', TypeFilter).show(inView(view));
@@ -776,7 +767,7 @@ function openEditor(repo?: core.Repo): void {
     field(key).value = key === 'lastPush' ? String(value).slice(0, 10) : String(value);
   }
   shown = formValues();
-  updatePackagePlaceholder();
+  updatePackage();
   field('decision').disabled = !!repo && core.isArchived(repo);
   const previous: core.DecisionEntry | undefined = repo?.decisionHistory.at(-1);
   $('decisionExplanation').textContent = repo
@@ -792,11 +783,13 @@ function openEditor(repo?: core.Repo): void {
   $('repoSlug').focus();
 }
 
-function updatePackagePlaceholder(): void {
-  $('packageName', HTMLInputElement).placeholder =
-    field('registry').value === 'packagist' ? 'vendor/package' : '@scope/package';
+// Without a registry there is no package to name or count. What was typed stays, for when a registry is chosen again.
+function updatePackage(): void {
+  const registry: string = field('registry').value;
+  $('packageName', HTMLInputElement).placeholder = registry === 'packagist' ? 'vendor/package' : '@scope/package';
+  field('packageName').disabled = field('registryDownloads').disabled = registry === 'none';
 }
-$('registry').addEventListener('change', updatePackagePlaceholder);
+$('registry').addEventListener('change', updatePackage);
 
 $('repoForm').addEventListener('submit', async (event: SubmitEvent): Promise<void> => {
   event.preventDefault();
@@ -807,43 +800,70 @@ $('repoForm').addEventListener('submit', async (event: SubmitEvent): Promise<voi
   }
   const id: string = field('repoId').value;
   const form: Record<string, string> = formValues();
-  const edited = (key: string): boolean => form[key] !== shown[key];
+  const edited = (key: string): boolean => !field(key).disabled && form[key] !== shown[key];
+  // The name of a package means nothing without its registry, so both are saved when one was edited.
+  const paired: readonly EditableField[] =
+    edited('registry') || edited('packageName') ? ['registry', 'packageName'] : [];
   // Everything is worked out from `current`, because a sync or another tab may have changed the entry since the editor
   // opened.
-  const saved: boolean = await save((current: readonly core.Repo[]): core.Repo[] | Failed => {
-    const old: core.Repo | undefined = id ? core.findRepo(current, id) : undefined;
+  const saved: boolean = await save((current: core.Portfolio): Result<core.Portfolio> => {
+    const old: core.Repository | undefined = id ? current.find(id) : undefined;
     if (id && !old) return fail('missing', 'This repository is no longer in the portfolio.');
     // An untouched name is not a request for another repository, even when a sync saved a rename meanwhile.
-    const { owner, name }: core.Slug = old && !edited('repoSlug') ? old : slug;
+    const { owner, name }: core.Slug = old && !edited('repoSlug') ? old.data : slug;
     const key: string = core.repoKey({ owner, name });
-    const same: core.Repo | null = old && core.repoKey(old) === key ? old : null;
-    if (!same && current.some((repo: core.Repo): boolean => core.repoKey(repo) === key))
+    const same: core.Repo | null = old && core.repoKey(old.data) === key ? old.data : null;
+    if (!same && current.data.some((repo: core.Repo): boolean => core.repoKey(repo) === key))
       return fail('invalid', 'This repository is already in the portfolio.');
     const values: Record<string, string | undefined> = Object.fromEntries(
       editable
-        .filter((field: EditableField): boolean => field !== 'decision' && (!same || edited(field)))
+        .filter(
+          (field: EditableField): boolean => field !== 'decision' && (!same || edited(field) || paired.includes(field)),
+        )
         .map((field: EditableField): [EditableField, string | undefined] => [field, form[field]]),
     );
-    let updated: core.Repo = core.normalizeRepo({ ...same, ...values, owner, name, id: same ? same.id : key });
+    const read: Result<core.Repository> = core.Repository.parse({
+      ...same,
+      ...values,
+      owner,
+      name,
+      id: same ? same.id : key,
+    });
+    if (!read.ok) return read;
+    let updated: core.Repository = read.value;
+    const { registry, packageName }: core.Repo = updated.data;
+    // A registry is only saved with a valid package name.
+    if (registry !== (values.registry ?? same?.registry))
+      return fail(
+        'invalid',
+        form.registry === 'packagist'
+          ? 'Enter a valid Packagist package name, such as vendor/package.'
+          : 'Enter a valid npm package name, such as @scope/package.',
+      );
     // Values read from the previous package must not be attributed to a different one.
-    if (same && (updated.registry !== same.registry || updated.packageName !== same.packageName)) {
-      updated = { ...updated, registryDependents: null, packageDeprecated: null, packageDeprecationNote: '' };
-    }
-    const portfolio: core.PortfolioContext = core.portfolioContext(current);
-    const choice: core.Decision | undefined = core.decisions.find(
-      (decision: core.Decision): boolean => decision === form.decision,
-    );
-    if (same ? edited('decision') : choice) updated = decide(updated, choice, portfolio);
-    updated = core.reconcileDecision(updated, Date.now(), portfolio);
-    return old ? current.map((repo: core.Repo): core.Repo => (repo === old ? updated : repo)) : [...current, updated];
+    if (same && (registry !== same.registry || packageName !== same.packageName))
+      updated = updated.with({
+        registryDownloads: edited('registryDownloads') ? updated.data.registryDownloads : null,
+        registryDependents: null,
+        packageDeprecated: null,
+        packageDeprecationNote: '',
+      });
+    const next: Result<core.Portfolio> = old ? current.replace(old, updated) : current.add(updated);
+    if (!next.ok) return next;
+    const choice: core.Decision | null = core.oneOf(core.decisions, form.decision) ?? null;
+    const decided: core.Portfolio = (same ? edited('decision') : choice)
+      ? next.value.decide(updated, choice)
+      : next.value;
+    return ok(decided.reconcile(Date.now(), (repo: core.Repo): boolean => repo.id === updated.data.id));
   });
   if (!saved) return;
   $('repoDialog', HTMLDialogElement).close();
   toast('Portfolio details saved.' + (id || login ? '' : ' Connect a GitHub token to read its metrics.'));
-  if (!id && login) refreshOne(core.repoKey(slug));
+  const added: core.Repository | undefined = id ? undefined : portfolio.find(core.repoKey(slug));
+  if (added && login) refreshOne(added.data.id);
 });
 
-const refreshOne = (id: string): Promise<void> =>
+const refreshOne = (id: core.RepoId): Promise<void> =>
   during('refresh:' + id, async (): Promise<void> => {
     const read: Answer<'refresh'> = await call('refresh', id);
     if (!read.ok) {
@@ -947,9 +967,9 @@ async function refreshAll(): Promise<void> {
     await sync(true);
     if (!login) return; // Disconnected meanwhile.
   }
-  const ids: string[] = repos
+  const ids: core.RepoId[] = portfolio.data
     .filter((repo: core.Repo): boolean => !repo.unavailable && !repo.id.startsWith('demo-'))
-    .map((repo: core.Repo): string => repo.id);
+    .map((repo: core.Repo): core.RepoId => repo.id);
   if (!ids.length) {
     toast('Add your repositories before refreshing.');
     return;
@@ -957,7 +977,7 @@ async function refreshAll(): Promise<void> {
   if (connected()) await readMetrics(ids);
 }
 // Reads the metrics of all available repositories, or only of those that failed before. `ids` are the ones it is about.
-async function readMetrics(ids: string[], again: boolean = false): Promise<void> {
+async function readMetrics(ids: readonly core.RepoId[], again: boolean = false): Promise<void> {
   const read: Answer<'refreshAll'> = await call('refreshAll', again ? ids : undefined);
   if (!read.ok) {
     await metricsFailed(ids, read.failure);
@@ -968,16 +988,17 @@ async function readMetrics(ids: string[], again: boolean = false): Promise<void>
   if (!total) toast('Nothing to refresh: these repositories are no longer in the portfolio.', true);
 }
 $('refreshAll').addEventListener('click', (): void => {
-  const repo: core.Repo | undefined = core.findRepo(repos, routeId());
+  const repo: core.Repo | undefined = portfolio.find(routeId())?.data;
   if (!repo) during('refreshAll', refreshAll);
   else if (repo.id.startsWith('demo-')) toast('Example data is not refreshed.');
   else if (connected()) refreshOne(repo.id);
 });
 
 $('refreshOne').addEventListener('click', async (): Promise<void> => {
-  if (!connected()) return;
-  await refreshOne(field('repoId').value);
-  const repo: core.Repo | undefined = core.findRepo(repos, field('repoId').value);
+  const id: string = field('repoId').value;
+  if (!core.isRepoId(id) || !connected()) return;
+  await refreshOne(id);
+  const repo: core.Repo | undefined = portfolio.find(field('repoId').value)?.data;
   // Detection may have filled the registry and package name. What the user has typed stays.
   if (repo)
     for (const key of [
@@ -993,7 +1014,7 @@ $('refreshOne').addEventListener('click', async (): Promise<void> => {
       const value: string = String(repo[key] ?? '');
       field(key).value = shown[key] = key === 'lastPush' ? value.slice(0, 10) : value;
     }
-  updatePackagePlaceholder();
+  updatePackage();
 });
 
 function openConnection(detail: string): void {
@@ -1131,28 +1152,27 @@ main.addEventListener('change', async (event: Event): Promise<void> => {
   const select: EventTarget | null = event.target;
   if (!(select instanceof HTMLSelectElement) || !select.dataset.decision) return;
   const id: string = select.dataset.decision;
-  const choice: core.Decision | undefined = core.decisions.find(
-    (decision: core.Decision): boolean => decision === select.value,
-  );
+  const choice: core.Decision | null = core.oneOf(core.decisions, select.value) ?? null;
   if (!choice && select.value !== 'auto') return;
-  const saved: boolean = await save((current: readonly core.Repo[]): core.Repo[] | Failed => {
-    const repo: core.Repo | undefined = core.findRepo(current, id);
-    if (!repo || core.isArchived(repo)) return fail('missing', 'This repository was removed or archived meanwhile.');
-    const updated: core.Repo = decide(repo, choice, core.portfolioContext(current));
-    return current.map((item: core.Repo): core.Repo => (item === repo ? updated : item));
+  const saved: boolean = await save((current: core.Portfolio): Result<core.Portfolio> => {
+    const repository: core.Repository | undefined = current.find(id);
+    if (!repository || core.isArchived(repository.data))
+      return fail('missing', 'This repository was removed or archived meanwhile.');
+    return ok(current.decide(repository, choice));
   });
   // Not saved, or the recommendation is the decision it already had: the list still shows what was picked.
-  select.value = core.findRepo(repos, id)?.decision ?? '';
+  select.value = portfolio.find(id)?.data.decision ?? '';
   if (saved) toast('Decision saved.');
 });
 main.addEventListener('click', (event: PointerEvent): void => {
   const open: HTMLElement | null = closest(event, '[data-open]');
   if (open) {
-    openEditor(core.findRepo(repos, open.dataset.open ?? ''));
+    openEditor(portfolio.find(open.dataset.open ?? '')?.data);
     return;
   }
   const refresh: HTMLElement | null = closest(event, '[data-refresh]');
-  if (refresh?.dataset.refresh && connected()) refreshOne(refresh.dataset.refresh);
+  const id: string = refresh?.dataset.refresh ?? '';
+  if (core.isRepoId(id) && connected()) refreshOne(id);
 });
 noticeList.addEventListener('click', (event: PointerEvent): void => {
   const read: HTMLElement | null = closest(event, '[data-read]');
@@ -1175,22 +1195,23 @@ document.addEventListener('keydown', (event: KeyboardEvent): void => {
 for (const type of ['pointerover', 'focusin']) bar.addEventListener(type, (): void => bar.classList.remove('tips-off'));
 $('closeDialog').onclick = $('cancelDialog').onclick = (): void => $('repoDialog', HTMLDialogElement).close();
 $('deleteRepo').onclick = async (): Promise<void> => {
-  const repo: core.Repo | undefined = core.findRepo(repos, field('repoId').value);
+  const repo: core.Repo | undefined = portfolio.find(field('repoId').value)?.data;
   if (repo && confirm('Remove ' + core.repoKey(repo) + ' from the portfolio?')) {
     // Leave the removed repository's page without a "not found" toast, and keep it out of Back.
-    if (core.findRepo(repos, routeId()) === repo) leavePage();
+    if (portfolio.find(routeId())?.data === repo) leavePage();
     $('repoDialog', HTMLDialogElement).close();
-    const removed: boolean = await save((current: readonly core.Repo[]): core.Repo[] => {
-      const entry: core.Repo | undefined = core.findRepo(current, repo.id);
-      return current.filter((item: core.Repo): boolean => item !== entry);
+    const removed: boolean = await save((current: core.Portfolio): Result<core.Portfolio> => {
+      const entry: core.Repo | undefined = current.find(repo.id)?.data;
+      return ok(current.filter((item: core.Repo): boolean => item !== entry));
     });
     if (removed) toast('Repository removed from the portfolio.');
   }
 };
 $('clearDemo').onclick = async (): Promise<void> => {
   if (
-    await save((current: readonly core.Repo[]): core.Repo[] =>
-      current.filter((repo: core.Repo): boolean => !repo.id.startsWith('demo-')),
+    await save(
+      (current: core.Portfolio): Result<core.Portfolio> =>
+        ok(current.filter((repo: core.Repo): boolean => !repo.id.startsWith('demo-'))),
     )
   )
     toast('Example data cleared.');
@@ -1198,7 +1219,7 @@ $('clearDemo').onclick = async (): Promise<void> => {
 
 $('exportButton').onclick = (): void => {
   const content: string = JSON.stringify(
-    { schemaVersion: 1, exportedAt: new Date().toISOString(), repositories: repos },
+    { schemaVersion: 1, exportedAt: new Date().toISOString(), repositories: portfolio.data },
     null,
     2,
   );
@@ -1221,21 +1242,21 @@ $('importFile').addEventListener(
       const file: File | undefined = input.files?.[0];
       input.value = '';
       if (!file) return;
-      const incoming: Result<core.Repo[]> = await guard(
-        async (): Promise<Result<core.Repo[]>> =>
+      const incoming: Result<core.Portfolio> = await guard(
+        async (): Promise<Result<core.Portfolio>> =>
           file.size > 50 * 1024 * 1024
             ? fail('invalid', 'The file is too large.')
-            : core.parseBackup(await file.text()),
+            : core.Portfolio.parseBackup(await file.text()),
       );
       if (!incoming.ok) {
         toast('Import failed: ' + incoming.failure.message, true);
         return;
       }
-      const { value }: Done<core.Repo[]> = incoming;
-      if (!confirm('Replace the current ' + repos.length + ' repositories with ' + value.length + ' repositories?'))
-        return;
-      const saved: Result<core.Repo[]> = await stored(
-        (store: Store): Promise<Result<core.Repo[]>> => store.replace(value),
+      const { value }: Done<core.Portfolio> = incoming;
+      const [before, after]: number[] = [portfolio.data.length, value.data.length];
+      if (!confirm('Replace the current ' + before + ' repositories with ' + after + ' repositories?')) return;
+      const saved: Result<core.Portfolio> = await stored(
+        (store: Store): Promise<Result<core.Portfolio>> => store.replace(value),
       );
       if (settle(saved)) toast('Portfolio imported.');
     }),

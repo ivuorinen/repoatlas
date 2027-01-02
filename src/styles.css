@@ -1638,7 +1638,8 @@ toast-list {
 .toast-close:hover {
   background: var(--nav-faint);
 }
-[aria-disabled="true"] {
+[aria-disabled="true"],
+.field :disabled {
   opacity: 0.6;
   cursor: default;
 }

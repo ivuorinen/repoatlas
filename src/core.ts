@@ -1,15 +1,16 @@
 import type { components } from '@octokit/openapi-types';
-import type { JsonObject, JsonPrimitive, JsonValue } from 'type-fest';
+import type { JsonObject, JsonPrimitive, JsonValue, Tagged } from 'type-fest';
 import type { Failed, Result } from './result.ts';
 
 // The values a field can have, in the order the page shows them. The type of a field comes from its list. A value
-// that is only in the type would compile, and normalizeRepo would then drop it from everything that is saved.
+// that is only in the type would compile, and normalize() would then drop it from everything that is saved.
 type Decisions = readonly ['KEEP', 'MAINTAIN', 'FOCUS', 'ARCHIVE'];
 type Lifecycles = readonly ['active', 'maintenance', 'legacy', 'archive-review', 'archived'];
 type SecurityStates = readonly ['unknown', 'good', 'attention', 'blocked'];
 type Registries = readonly ['none', 'npm', 'packagist'];
 type CiStates = readonly ['unknown', 'passing', 'failing', 'none'];
 type Visibilities = readonly ['public', 'private', 'internal'];
+type Priorities = readonly [1, 2, 3, 4, 5];
 export type Decision = Decisions[number];
 export type DecisionSource = 'automatic' | 'manual';
 export type Lifecycle = Lifecycles[number];
@@ -18,6 +19,7 @@ export type Registry = Registries[number];
 export type PackageRegistry = Exclude<Registry, 'none'>;
 export type CiStatus = CiStates[number];
 export type Visibility = Visibilities[number];
+export type Priority = Priorities[number];
 // What the usage rules compare, and what a decision remembers.
 type UsageFields = readonly ['registryDownloads', 'dependents', 'internalUsers'];
 type BasisNumbers = readonly [...UsageFields, 'openIssues', 'openPrs', 'severeAlerts', 'botPrs'];
@@ -43,6 +45,7 @@ export const securityStates: SecurityStates = ['unknown', 'good', 'attention', '
 export const registries: Registries = ['none', 'npm', 'packagist'];
 export const ciStates: CiStates = ['unknown', 'passing', 'failing', 'none'];
 export const visibilities: Visibilities = ['public', 'private', 'internal'];
+export const priorities: Priorities = [1, 2, 3, 4, 5];
 
 export type Limits = {
   readonly backlog: number;
@@ -92,53 +95,90 @@ export const limits: Limits = {
   notices: 100, // Kept in the list of notifications.
 };
 
+// Text that is known to be right. Only the check of each one gives it its type, so another text does not compile in its
+// place.
+export type RepoId = Tagged<string, 'RepoId'>; // gh-<number>, demo-<text>, or owner/name while there is no number.
+export type PackageName = Tagged<string, 'PackageName'>;
+export type Timestamp = Tagged<string, 'Timestamp'>; // A date, or a date with a time.
+export const isRepoId = (text: string): text is RepoId => /^(?:gh-[1-9]\d*|demo-.*|[^/\s]+\/[^/\s]+)$/s.test(text);
+export const isTimestamp = (text: string): text is Timestamp => Number.isFinite(Date.parse(text));
+export function timestamp(time: number): Timestamp {
+  const text: string = new Date(time).toISOString();
+  if (!isTimestamp(text)) throw Error('Invalid time: ' + time);
+  return text;
+}
+// A saved or received date. Anything else counts as not read yet.
+export const dateOf = (value: JsonValue | undefined): Timestamp | '' => {
+  const text: string = textOf(value, 40);
+  return isTimestamp(text) ? text : '';
+};
+
 export type Slug = {
-  owner: string;
-  name: string;
+  readonly owner: string;
+  readonly name: string;
 };
 // A published GitHub release and the downloads of its files.
 export type Release = {
-  tag: string;
-  date: string;
-  prerelease: boolean;
-  downloads: number;
+  readonly tag: string;
+  readonly date: Timestamp;
+  readonly prerelease: boolean;
+  readonly downloads: number;
 };
 export type DecisionEntry = {
-  decision: Decision;
-  source: DecisionSource;
-  reason: string;
-  at: string;
+  readonly decision: Decision;
+  readonly source: DecisionSource;
+  readonly reason: string;
+  readonly at: Timestamp | '';
 };
 
 // The recorded state a decision was made against. null means the signal was not known then.
 export type DecisionBasis = Record<BasisNumber, number | null> & {
-  at: string;
+  at: Timestamp;
   archived: boolean;
   security: Security;
   lifecycle: Lifecycle;
-  lastPush: string;
-  lastCommit: string;
-  lastChange: string;
-  upkeepAt: string;
+  lastPush: Timestamp | '';
+  lastCommit: Timestamp | '';
+  lastChange: Timestamp | '';
+  upkeepAt: Timestamp | '';
   starred: boolean | null;
   packageDeprecated: boolean | null;
 };
 
-// Everything stored about one repository. null and '' mean "not read yet", never zero or false.
-export interface Repo extends Slug, Record<NumericField, number | null> {
-  id: string;
+// Without a registry there is no package, so there is nothing to say about one.
+type PackageNumber = 'registryDownloads' | 'registryDependents';
+type NoPackage = Record<PackageNumber | 'packageDeprecated', null> & {
+  registry: 'none';
+  packageName: '';
+  packageDeprecationNote: '';
+};
+export type PublishedPackage = Record<PackageNumber, number | null> & {
+  registry: PackageRegistry;
+  packageName: PackageName;
+  packageDeprecated: boolean | null;
+  packageDeprecationNote: string;
+};
+export type PackageFields = NoPackage | PublishedPackage;
+// Without a decision there is nobody who made it, and no reason. A decision from before the basis existed has none.
+type Undecided = { decision: null; decisionSource: ''; decisionReason: ''; decisionBasis: null };
+type Decided = {
+  decision: Decision;
+  decisionSource: DecisionSource;
+  decisionReason: string;
+  decisionBasis: Readonly<DecisionBasis> | null;
+};
+export type DecisionFields = Undecided | Decided;
+
+// Everything stored about one repository, as plain values. null and '' mean "not read yet", never zero or false.
+type RepoFields = Record<Exclude<NumericField, PackageNumber>, number | null> & {
+  id: RepoId;
   githubId: number | null;
   syncOwner: string;
   unavailable: boolean;
-  decision: Decision | null;
-  decisionSource: DecisionSource | '';
-  decisionReason: string;
-  decisionBasis: DecisionBasis | null;
-  decisionHistory: DecisionEntry[];
-  priority: number;
+  decisionHistory: readonly DecisionEntry[];
+  priority: Priority;
   lifecycle: Lifecycle;
   security: Security;
-  registry: Registry;
   archived: boolean;
   visibility: Visibility | '';
   fork: boolean;
@@ -146,29 +186,27 @@ export interface Repo extends Slug, Record<NumericField, number | null> {
   template: boolean;
   mirror: boolean;
   ownerStarred: boolean | null;
-  packageDeprecated: boolean | null;
   ciStatus: CiStatus;
-  topics: string[];
-  releases: Release[]; // The newest ones, newest first.
-  packageName: string;
-  packageDeprecationNote: string;
+  topics: readonly string[];
+  releases: readonly Release[]; // The newest ones, newest first.
   language: string;
   description: string;
   license: string;
   defaultBranch: string;
-  lastPush: string;
-  lastCommit: string;
-  lastChange: string;
+  lastPush: Timestamp | '';
+  lastCommit: Timestamp | '';
+  lastChange: Timestamp | '';
   lastRelease: string;
-  lastReleaseDate: string;
+  lastReleaseDate: Timestamp | '';
   significantRelease: string;
-  refreshed: string;
-  securityRefreshed: string;
-  metricsAttemptedAt: string;
-  ciRefreshed: string;
+  refreshed: Timestamp | '';
+  securityRefreshed: Timestamp | '';
+  metricsAttemptedAt: Timestamp | '';
+  ciRefreshed: Timestamp | '';
   lifecycleNote: string;
   notes: string;
-}
+};
+export type Repo = Slug & Readonly<RepoFields & PackageFields & DecisionFields>;
 
 export interface PortfolioContext {
   starThreshold: number;
@@ -182,6 +220,9 @@ export interface Recommendation {
 export type Unchecked<Type> = { readonly [Key in keyof Type]?: JsonValue };
 // `private` is from older data.
 export type RepoInput = Unchecked<Repo & { private: boolean }>;
+// Other values for some fields. They are checked like any others. An owner or a name needs Repository.parse(), because
+// it can be wrong, and so does an id, because another entry may have it.
+export type Changes = Omit<RepoInput, keyof Slug | 'id' | 'githubId'>;
 type NoteField = 'notes' | 'lifecycleNote';
 // For a field, the old text and the new one.
 type Translations = Partial<Record<NoteField, Record<string, string>>>;
@@ -265,18 +306,18 @@ const basisNumbers: BasisNumbers = [
 // Fields a basis lacks (decisions recorded before a signal existed) stay unknown, never false or 0,
 // so a major-change rule only ever compares against a value that was actually recorded.
 function normalizeBasis(value: Unchecked<DecisionBasis>): DecisionBasis | null {
-  const at: string = textOf(value.at, 40);
-  if (!Number.isFinite(Date.parse(at))) return null;
+  const at: Timestamp | '' = dateOf(value.at);
+  if (!at) return null;
   return {
     at,
     archived: value.archived === true,
     security: oneOf(securityStates, value.security) ?? 'unknown',
     lifecycle: oneOf(lifecycles, value.lifecycle) ?? 'active',
-    lastPush: textOf(value.lastPush, 40),
-    lastCommit: textOf(value.lastCommit, 40),
-    lastChange: textOf(value.lastChange, 40),
+    lastPush: dateOf(value.lastPush),
+    lastCommit: dateOf(value.lastCommit),
+    lastChange: dateOf(value.lastChange),
     // When dates were filled in after the decision; they describe that moment, not `at`.
-    upkeepAt: textOf(value.upkeepAt, 40),
+    upkeepAt: dateOf(value.upkeepAt),
     starred: flag(value.starred),
     packageDeprecated: flag(value.packageDeprecated),
     registryDownloads: cleanNumber(value.registryDownloads),
@@ -289,16 +330,12 @@ function normalizeBasis(value: Unchecked<DecisionBasis>): DecisionBasis | null {
   };
 }
 
-export function decisionSnapshot(
-  repo: Repo,
-  now: number = Date.now(),
-  context?: PortfolioContext,
-): DecisionBasis | null {
+export function decisionSnapshot(repo: Repo, now: number, context: PortfolioContext): DecisionBasis | null {
   // Starred status against a threshold that is still moving would later read as "became starred".
   return normalizeBasis({
     ...repo,
-    at: new Date(now).toISOString(),
-    starred: context?.settled ? starredState(repo, context) : null,
+    at: timestamp(now),
+    starred: context.settled ? starredState(repo, context) : null,
   });
 }
 
@@ -307,7 +344,7 @@ function ageAtLeast(value: string, now: number, days: number): boolean {
   return Number.isFinite(date) && now - date >= days * 86400000;
 }
 
-export function recommendDecision(repo: Repo, now: number = Date.now(), context?: PortfolioContext): Recommendation {
+export function recommendDecision(repo: Repo, now: number, context: PortfolioContext): Recommendation {
   if (isArchived(repo)) return { decision: 'ARCHIVE', reason: 'The repository is marked as archived.' };
   if (repo.security === 'blocked' || repo.security === 'attention' || (repo.severeAlerts ?? 0) > 0) {
     return { decision: 'FOCUS', reason: 'Security work needs attention.' };
@@ -316,7 +353,7 @@ export function recommendDecision(repo: Repo, now: number = Date.now(), context?
     return { decision: 'FOCUS', reason: 'The external backlog has at least ' + limits.backlog + ' open items.' };
   }
   const noOpenWork: boolean = repo.openIssues === 0 && repo.openPrs === 0;
-  if (repo.registry !== 'none' && repo.packageDeprecated === true && noOpenWork) {
+  if (repo.packageDeprecated === true && noOpenWork) {
     const note: string = repo.packageDeprecationNote;
     const state: string =
       repo.registry === 'npm'
@@ -356,7 +393,7 @@ export function recommendDecision(repo: Repo, now: number = Date.now(), context?
   return { decision: 'KEEP', reason: 'No strong maintenance or archive signal is recorded.' };
 }
 
-function majorChange(repo: Repo, basis: DecisionBasis, now: number, context?: PortfolioContext): string {
+function majorChange(repo: Repo, basis: DecisionBasis, now: number, context: PortfolioContext): string {
   if (repo.archived !== basis.archived || (repo.lifecycle === 'archived') !== (basis.lifecycle === 'archived'))
     return 'Archive status changed.';
   if (
@@ -387,7 +424,7 @@ function majorChange(repo: Repo, basis: DecisionBasis, now: number, context?: Po
     );
   if (basis.packageDeprecated === false && repo.packageDeprecated === true)
     return 'The package was deprecated or abandoned.';
-  if (context?.settled && basis.starred === false && starredState(repo, context) === true)
+  if (context.settled && basis.starred === false && starredState(repo, context) === true)
     return 'The repository is now among the most-starred in the portfolio.';
   // Registry dependents and image downloads stay out of these two rules: the deps.dev count resets with each
   // npm release, and an all-time download total cannot fall and grows without any change in use.
@@ -423,86 +460,6 @@ function majorChange(repo: Repo, basis: DecisionBasis, now: number, context?: Po
   return '';
 }
 
-export function setDecision(
-  repo: Repo,
-  decision: Decision,
-  source: DecisionSource = 'manual',
-  reason: string = '',
-  now: number = Date.now(),
-  context?: PortfolioContext,
-): Repo {
-  if (!decisions.includes(decision)) throw Error('Invalid portfolio decision.');
-  const at: string = new Date(now).toISOString();
-  const history: DecisionEntry[] = [...(repo.decisionHistory ?? [])];
-  if (repo.decision && repo.decision !== decision) {
-    history.push({
-      decision: repo.decision,
-      source: repo.decisionSource || 'manual',
-      reason: repo.decisionReason || 'Existing decision.',
-      at,
-    });
-  }
-  return {
-    ...repo,
-    decision,
-    decisionSource: source,
-    decisionReason: reason || (source === 'manual' ? 'Selected manually.' : 'Recommended automatically.'),
-    decisionBasis: decisionSnapshot(repo, now, context),
-    decisionHistory: history.slice(-limits.decisionHistory),
-  };
-}
-
-export function reconcileDecision(repo: Repo, now: number = Date.now(), context?: PortfolioContext): Repo {
-  const recommend = (prefix: string): Repo => {
-    const recommendation: Recommendation = recommendDecision(repo, now, context);
-    return setDecision(repo, recommendation.decision, 'automatic', prefix + recommendation.reason, now, context);
-  };
-  if (isArchived(repo)) {
-    if (
-      repo.decision === 'ARCHIVE' &&
-      repo.decisionBasis?.archived === repo.archived &&
-      repo.decisionBasis?.lifecycle === repo.lifecycle
-    )
-      return repo;
-    return recommend('');
-  }
-  if (!repo.decision) return recommend('');
-  if (!repo.decisionBasis)
-    return {
-      ...repo,
-      decisionBasis: decisionSnapshot(repo, now, context),
-      decisionReason: repo.decisionReason || 'Existing decision retained.',
-    };
-  if (
-    repo.decisionSource === 'automatic' &&
-    (repo.decisionBasis.openIssues == null || repo.decisionBasis.openPrs == null) &&
-    repo.openIssues != null &&
-    repo.openPrs != null
-  ) {
-    return recommend('Initial backlog metrics are now available. ');
-  }
-  // Automatic decisions made before bots were counted separately may rest on inflated work counts or the old archive
-  // rule.
-  if (repo.decisionSource === 'automatic' && repo.decisionBasis.botPrs == null && repo.botPrs != null) {
-    return recommend('Recommendation inputs were updated. ');
-  }
-  const change: string = majorChange(repo, repo.decisionBasis, now, context);
-  if (change) return recommend(change + ' ');
-  // Fill unknown baseline fields as data becomes available without moving known baselines.
-  const basis: DecisionBasis = { ...repo.decisionBasis };
-  for (const key of basisNumbers) if (basis[key] == null && repo[key] != null) basis[key] = repo[key];
-  for (const key of ['lastPush', 'lastCommit', 'lastChange'] as const) {
-    if (basis[key] || !repo[key]) continue;
-    basis[key] = repo[key];
-    basis.upkeepAt = new Date(now).toISOString();
-  }
-  if (basis.security === 'unknown' && repo.security !== 'unknown') basis.security = repo.security;
-  if (basis.starred == null && context?.settled) basis.starred = starredState(repo, context);
-  if (basis.packageDeprecated == null && typeof repo.packageDeprecated === 'boolean')
-    basis.packageDeprecated = repo.packageDeprecated;
-  return { ...repo, decisionBasis: basis };
-}
-
 // One entry of the history, or nothing when it does not say what was decided.
 function decisionEntry(value: JsonValue): DecisionEntry | never[] {
   if (!isObject(value)) return [];
@@ -513,7 +470,7 @@ function decisionEntry(value: JsonValue): DecisionEntry | never[] {
     decision,
     source: entry.source === 'automatic' ? 'automatic' : 'manual',
     reason: textOf(entry.reason),
-    at: textOf(entry.at, 40),
+    at: dateOf(entry.at),
   };
 }
 
@@ -521,37 +478,107 @@ function release(value: JsonValue): Release | never[] {
   if (!isObject(value)) return [];
   const item: Unchecked<Release> = value;
   const tag: string = textOf(item.tag, 100);
-  const date: string = textOf(item.date, 40);
-  if (!tag || !Number.isFinite(Date.parse(date))) return [];
+  const date: Timestamp | '' = dateOf(item.date);
+  if (!tag || !date) return [];
   return { tag, date, prerelease: item.prerelease === true, downloads: cleanNumber(item.downloads) ?? 0 };
 }
 
-// A repository from fields that are not checked yet: every change, answer and saved entry passes through here. What is
-// unknown or makes no sense gets its default, and fields that are not listed are dropped. Only owner and name have to
-// be right already.
-export function normalizeRepo(input: RepoInput & Slug): Repo {
-  const slug: Slug | null = parseRepo(input.owner + '/' + input.name);
-  if (!slug) throw Error('Invalid GitHub identifier.');
+// The original Finnish examples, by name and id.
+const examples: Record<string, Translations> = {
+  'acme-labs/design-tokens:demo-1': {
+    notes: {
+      'Esimerkkidata: laaja sisäinen käyttö.': 'Example data: widely used internally.',
+      'Esimerkkidata: laaja sisäinen käyttö. Seuraa uuden major-version migraatiota.':
+        'Example data: widely used internally. Track the next major version migration.',
+    },
+  },
+  'acme-labs/legacy-client:demo-2': {
+    notes: {
+      'Esimerkkidata: korvaaja on käytössä.': 'Example data: a replacement is in use.',
+      'Esimerkkidata: korvaaja on käytössä, ylläpidetään vain tietoturvakorjaukset.':
+        'Example data: a replacement is in use, with security fixes only.',
+    },
+    lifecycleNote: { 'Korvaava kirjasto saatavilla': 'A replacement library is available' },
+  },
+  'acme-labs/old-build-tools:demo-3': {
+    notes: {
+      'Esimerkkidata: tarkista riippuvuudet ennen arkistointia.': 'Example data: check dependencies before archiving.',
+      'Esimerkkidata: käytöstä poistunut, tarkista viimeiset riippuvuudet ennen arkistointia.':
+        'Example data: no longer used. Check remaining dependencies before archiving.',
+    },
+    lifecycleNote: { 'Tarkistus ennen arkistointia': 'Review before archiving' },
+  },
+};
+// Translates only unchanged built-in examples. Notes that the user edited stay.
+function translated({ owner, name }: Slug, id: RepoId, field: NoteField, text: string): string {
+  const texts: Record<string, string> = examples[owner + '/' + name + ':' + id]?.[field] ?? {};
+  const [, english = text]: readonly string[] =
+    Object.entries(texts).find(([old]: [string, string]): boolean => old === text) ?? [];
+  return english;
+}
+
+function identify(slug: Slug, githubId: number | null, saved: JsonValue | undefined): RepoId {
+  const old: string = textOf(saved, 100);
+  const id: string = githubId ? 'gh-' + githubId : old.startsWith('demo-') ? old : repoKey(slug);
+  // Never happens, because the number and the name are checked. It gives the text its type.
+  if (!isRepoId(id)) throw Error('Invalid identifier: ' + id);
+  return id;
+}
+
+// A registry without a valid package name counts as none, so that the next refresh looks for the package.
+function packageFields(input: RepoInput): PackageFields {
+  const registry: Registry = oneOf(registries, input.registry) ?? 'none';
+  const packageName: string = textOf(input.packageName).trim();
+  if (registry === 'none' || !validPackageName(registry, packageName))
+    return {
+      registry: 'none',
+      packageName: '',
+      packageDeprecated: null,
+      packageDeprecationNote: '',
+      registryDownloads: null,
+      registryDependents: null,
+    };
+  return {
+    registry,
+    packageName,
+    packageDeprecated: flag(input.packageDeprecated),
+    packageDeprecationNote: textOf(input.packageDeprecationNote),
+    registryDownloads: cleanNumber(input.registryDownloads),
+    registryDependents: cleanNumber(input.registryDependents),
+  };
+}
+
+function decisionFields(input: RepoInput): DecisionFields {
+  const decision: Decision | undefined = oneOf(decisions, input.decision);
+  if (!decision) return { decision: null, decisionSource: '', decisionReason: '', decisionBasis: null };
+  return {
+    decision,
+    decisionSource: input.decisionSource === 'automatic' ? 'automatic' : 'manual',
+    decisionReason: textOf(input.decisionReason),
+    decisionBasis: isObject(input.decisionBasis) ? normalizeBasis(input.decisionBasis) : null,
+  };
+}
+
+// The fields of a repository from values that are not checked yet. What is unknown or makes no sense gets its default,
+// and fields that are not listed are dropped.
+function normalize({ owner, name }: Slug, input: RepoInput): Repo {
+  const slug: Slug = { owner, name };
   const githubId: number | null = cleanNumber(input.githubId) || null;
-  const id: string = textOf(input.id, 100);
-  const decision: Decision | null = oneOf(decisions, input.decision) ?? null;
+  const id: RepoId = identify(slug, githubId, input.id);
   const syncOwner: string = textOf(input.syncOwner);
   const parent: Slug | null = parseRepo(textOf(input.forkParent));
-  const repo: Repo = {
+  return {
     ...slug,
-    id: githubId ? 'gh-' + githubId : id.startsWith('demo-') ? id : repoKey(slug),
+    id,
     githubId,
     syncOwner: parseUser(syncOwner) === syncOwner ? syncOwner.toLowerCase() : '',
     unavailable: input.unavailable === true,
-    decision,
-    decisionSource: decision ? (input.decisionSource === 'automatic' ? 'automatic' : 'manual') : '',
-    decisionReason: textOf(input.decisionReason),
-    decisionBasis: isObject(input.decisionBasis) ? normalizeBasis(input.decisionBasis) : null,
+    ...decisionFields(input),
     decisionHistory: list(input.decisionHistory).flatMap(decisionEntry).slice(-limits.decisionHistory),
-    priority: oneOf([1, 2, 3, 4, 5], Number(input.priority)) ?? 3,
+    priority: oneOf(priorities, Number(input.priority)) ?? 3,
     lifecycle: oneOf(lifecycles, input.lifecycle) ?? 'active',
     security: oneOf(securityStates, input.security) ?? 'unknown',
-    registry: oneOf(registries, input.registry) ?? 'none',
+    ...packageFields(input),
     archived: input.archived === true,
     // Older data stored only `private`; it maps to visibility until the next refresh reads the real value.
     visibility: oneOf(visibilities, input.visibility) ?? (input.private === true ? 'private' : ''),
@@ -559,7 +586,6 @@ export function normalizeRepo(input: RepoInput & Slug): Repo {
     template: input.template === true,
     mirror: input.mirror === true,
     ownerStarred: flag(input.ownerStarred),
-    packageDeprecated: flag(input.packageDeprecated),
     ciStatus: oneOf(ciStates, input.ciStatus) ?? 'unknown',
     topics: textsOf(input.topics)
       .map((topic: string): string => topic.slice(0, 50))
@@ -571,7 +597,6 @@ export function normalizeRepo(input: RepoInput & Slug): Repo {
     forkParent: parent ? parent.owner + '/' + parent.name : '',
     dependents: cleanNumber(input.dependents),
     internalUsers: cleanNumber(input.internalUsers),
-    registryDownloads: cleanNumber(input.registryDownloads),
     releaseDownloads: cleanNumber(input.releaseDownloads),
     openIssues: cleanNumber(input.openIssues),
     openPrs: cleanNumber(input.openPrs),
@@ -580,141 +605,240 @@ export function normalizeRepo(input: RepoInput & Slug): Repo {
     stars: cleanNumber(input.stars),
     forks: cleanNumber(input.forks),
     watchers: cleanNumber(input.watchers),
-    registryDependents: cleanNumber(input.registryDependents),
     internalIssues: cleanNumber(input.internalIssues),
     internalPrs: cleanNumber(input.internalPrs),
     botIssues: cleanNumber(input.botIssues),
     botPrs: cleanNumber(input.botPrs),
     commitsSinceRelease: cleanNumber(input.commitsSinceRelease),
     imageDownloads: cleanNumber(input.imageDownloads),
-    packageName: textOf(input.packageName),
-    lastPush: textOf(input.lastPush),
+    lastPush: dateOf(input.lastPush),
     lastRelease: textOf(input.lastRelease),
-    lastReleaseDate: textOf(input.lastReleaseDate),
+    lastReleaseDate: dateOf(input.lastReleaseDate),
     significantRelease: textOf(input.significantRelease),
-    lifecycleNote: textOf(input.lifecycleNote),
+    lifecycleNote: translated(slug, id, 'lifecycleNote', textOf(input.lifecycleNote)),
     language: textOf(input.language),
     description: textOf(input.description),
-    refreshed: textOf(input.refreshed),
-    securityRefreshed: textOf(input.securityRefreshed),
-    metricsAttemptedAt: textOf(input.metricsAttemptedAt),
-    packageDeprecationNote: textOf(input.packageDeprecationNote),
-    lastCommit: textOf(input.lastCommit, 40),
-    lastChange: textOf(input.lastChange, 40),
-    ciRefreshed: textOf(input.ciRefreshed, 40),
+    refreshed: dateOf(input.refreshed),
+    securityRefreshed: dateOf(input.securityRefreshed),
+    metricsAttemptedAt: dateOf(input.metricsAttemptedAt),
+    lastCommit: dateOf(input.lastCommit),
+    lastChange: dateOf(input.lastChange),
+    ciRefreshed: dateOf(input.ciRefreshed),
     defaultBranch: textOf(input.defaultBranch, 255),
     license: textOf(input.license, 100),
-    notes: textOf(input.notes, 20000),
+    notes: translated(slug, id, 'notes', textOf(input.notes, 20000)),
   };
-  // Translate only unchanged built-in examples. Preserve user-edited notes.
-  if (repo.owner === 'acme-labs') {
-    const examples: Record<string, Translations> = {
-      'demo-1:design-tokens': {
-        notes: {
-          'Esimerkkidata: laaja sisäinen käyttö.': 'Example data: widely used internally.',
-          'Esimerkkidata: laaja sisäinen käyttö. Seuraa uuden major-version migraatiota.':
-            'Example data: widely used internally. Track the next major version migration.',
-        },
-      },
-      'demo-2:legacy-client': {
-        notes: {
-          'Esimerkkidata: korvaaja on käytössä.': 'Example data: a replacement is in use.',
-          'Esimerkkidata: korvaaja on käytössä, ylläpidetään vain tietoturvakorjaukset.':
-            'Example data: a replacement is in use, with security fixes only.',
-        },
-        lifecycleNote: { 'Korvaava kirjasto saatavilla': 'A replacement library is available' },
-      },
-      'demo-3:old-build-tools': {
-        notes: {
-          'Esimerkkidata: tarkista riippuvuudet ennen arkistointia.':
-            'Example data: check dependencies before archiving.',
-          'Esimerkkidata: käytöstä poistunut, tarkista viimeiset riippuvuudet ennen arkistointia.':
-            'Example data: no longer used. Check remaining dependencies before archiving.',
-        },
-        lifecycleNote: { 'Tarkistus ennen arkistointia': 'Review before archiving' },
-      },
-    };
-    const translations: Translations | undefined = examples[repo.id + ':' + repo.name];
-    for (const field of ['notes', 'lifecycleNote'] as const) {
-      const [, translated]: readonly string[] =
-        Object.entries(translations?.[field] ?? {}).find(([old]: [string, string]): boolean => old === repo[field]) ??
-        [];
-      repo[field] = translated ?? repo[field];
+}
+
+// One repository of the portfolio. parse() is the only way to a new one, and every change returns another object, so
+// each has passed the check. `data` is what is saved, exported and shown: the database would drop the methods.
+export class Repository {
+  readonly data: Repo;
+  private constructor(data: Repo) {
+    this.data = data;
+  }
+
+  static parse(value: JsonValue): Result<Repository> {
+    if (!isObject(value)) return invalid('Invalid repository.');
+    const slug: Slug | null = parseRepo((value.owner ?? '') + '/' + (value.name ?? ''));
+    return slug ? { ok: true, value: new Repository(normalize(slug, value)) } : invalid('Invalid GitHub identifier.');
+  }
+
+  with(changes: Changes): Repository {
+    return new Repository(normalize(this.data, { ...this.data, ...changes }));
+  }
+
+  decide(
+    decision: Decision,
+    source: DecisionSource,
+    reason: string,
+    now: number,
+    context: PortfolioContext,
+  ): Repository {
+    const { data }: Repository = this;
+    const history: DecisionEntry[] = [...data.decisionHistory];
+    if (data.decision && data.decision !== decision)
+      history.push({
+        decision: data.decision,
+        source: data.decisionSource,
+        reason: data.decisionReason || 'Existing decision.',
+        at: timestamp(now),
+      });
+    return new Repository({
+      ...data,
+      decision,
+      decisionSource: source,
+      decisionReason: reason || (source === 'manual' ? 'Selected manually.' : 'Recommended automatically.'),
+      decisionBasis: decisionSnapshot(data, now, context),
+      decisionHistory: history.slice(-limits.decisionHistory),
+    });
+  }
+
+  // Makes the recommended decision. `because` is why it is made now.
+  recommend(because: string, now: number, context: PortfolioContext): Repository {
+    const { decision, reason }: Recommendation = recommendDecision(this.data, now, context);
+    return this.decide(decision, 'automatic', because + reason, now, context);
+  }
+
+  // Keeps the decision, unless there is none or something important changed since it was made.
+  reconcile(now: number, context: PortfolioContext): Repository {
+    const { data }: Repository = this;
+    if (isArchived(data)) {
+      const { decision, decisionBasis: basis, archived, lifecycle }: Repo = data;
+      const settled: boolean = decision === 'ARCHIVE' && basis?.archived === archived && basis.lifecycle === lifecycle;
+      return settled ? this : this.recommend('', now, context);
     }
+    if (!data.decision) return this.recommend('', now, context);
+    if (!data.decisionBasis)
+      return new Repository({
+        ...data,
+        decisionBasis: decisionSnapshot(data, now, context),
+        decisionReason: data.decisionReason || 'Existing decision retained.',
+      });
+    const automatic: boolean = data.decisionSource === 'automatic';
+    if (
+      automatic &&
+      (data.decisionBasis.openIssues == null || data.decisionBasis.openPrs == null) &&
+      data.openIssues != null &&
+      data.openPrs != null
+    )
+      return this.recommend('Initial backlog metrics are now available. ', now, context);
+    // Automatic decisions made before bots were counted separately may rest on inflated work counts or the old archive
+    // rule.
+    if (automatic && data.decisionBasis.botPrs == null && data.botPrs != null)
+      return this.recommend('Recommendation inputs were updated. ', now, context);
+    const change: string = majorChange(data, data.decisionBasis, now, context);
+    if (change) return this.recommend(change + ' ', now, context);
+    // Fill unknown baseline fields as data becomes available without moving known baselines.
+    const basis: DecisionBasis = { ...data.decisionBasis };
+    for (const key of basisNumbers) if (basis[key] == null && data[key] != null) basis[key] = data[key];
+    for (const key of ['lastPush', 'lastCommit', 'lastChange'] as const) {
+      if (basis[key] || !data[key]) continue;
+      basis[key] = data[key];
+      basis.upkeepAt = timestamp(now);
+    }
+    if (basis.security === 'unknown' && data.security !== 'unknown') basis.security = data.security;
+    if (basis.starred == null && context.settled) basis.starred = starredState(data, context);
+    if (basis.packageDeprecated == null && typeof data.packageDeprecated === 'boolean')
+      basis.packageDeprecated = data.packageDeprecated;
+    return new Repository({ ...data, decisionBasis: basis });
   }
-  return repo;
 }
 
-// One repository from a file, the database or an older version of the app.
-export function parseRepository(value: JsonValue): Result<Repo> {
-  if (!isObject(value)) return invalid('Invalid repository.');
-  const slug: Slug | null = parseRepo((value.owner ?? '') + '/' + (value.name ?? ''));
-  return slug ? { ok: true, value: normalizeRepo({ ...value, ...slug }) } : invalid('Invalid GitHub identifier.');
-}
-
-// The entry an address, an open editor or a finished request refers to. An entry added by hand is known by its name
-// until the first sync gives it GitHub's id, so an id from before that moment is found by name.
-export function findRepo(repos: readonly Repo[], id: string): Repo | undefined {
-  return (
-    repos.find((repo: Repo): boolean => repo.id === id) ?? repos.find((repo: Repo): boolean => repoKey(repo) === id)
-  );
-}
-
-// Adds metrics to the repository they were requested for. `read` is the entry as it was then. Meanwhile it may have
-// been removed or renamed, which drops the metrics, or connected to another package, which drops what was read about
-// the old one.
-export function applyMetrics(repos: readonly Repo[], read: Repo, patch: Partial<Repo>): Repo[] {
-  const current: Repo | undefined = findRepo(repos, read.id);
-  if (!current || repoKey(current) !== repoKey(read)) return [...repos];
-  const {
-    registry,
-    packageName,
-    registryDownloads,
-    registryDependents,
-    packageDeprecated,
-    packageDeprecationNote,
-    ...rest
-  }: Partial<Repo> = patch;
-  const samePackage: boolean = current.registry === read.registry && current.packageName === read.packageName;
-  return repos.map(
-    (repo: Repo): Repo => (repo === current ? normalizeRepo({ ...current, ...(samePackage ? patch : rest) }) : repo),
-  );
-}
-
-// Two entries may share a name only while GitHub's ids tell them apart, as after a repository was deleted and
-// recreated.
-export function checkUnique(repos: Repo[]): Result<Repo[]> {
-  const keys: Map<string, number | null> = new Map();
-  for (const repo of repos) {
-    const key: string = repoKey(repo);
-    if (keys.has(key) && (!repo.githubId || !keys.get(key) || keys.get(key) === repo.githubId))
-      return invalid('Duplicate repository in portfolio: ' + key);
-    keys.set(key, repo.githubId);
+// All repositories. Two entries never share an id, and they share a name only while GitHub's ids tell them apart, as
+// after a repository was deleted and recreated. Every change returns another portfolio.
+export class Portfolio {
+  static readonly empty: Portfolio = new Portfolio([]);
+  readonly repositories: readonly Repository[];
+  readonly data: readonly Repo[];
+  #context: PortfolioContext | null = null;
+  private constructor(repositories: readonly Repository[]) {
+    this.repositories = repositories;
+    this.data = repositories.map(({ data }: Repository): Repo => data);
   }
-  if (new Set(repos.map((repo: Repo): string => repo.id)).size !== repos.length)
-    return invalid('The portfolio contains duplicate identifiers.');
-  return { ok: true, value: repos };
-}
 
-export function parsePortfolio(items: JsonValue | undefined): Result<Repo[]> {
-  if (!isList(items)) return invalid('The JSON file is missing the repositories list.');
-  const repos: Repo[] = [];
-  for (const item of items) {
-    const repo: Result<Repo> = parseRepository(item);
-    if (!repo.ok) return repo;
-    repos.push(repo.value);
+  static of(repositories: readonly Repository[]): Result<Portfolio> {
+    const keys: Map<string, number | null> = new Map();
+    for (const { data } of repositories) {
+      const key: string = repoKey(data);
+      if (keys.has(key) && (!data.githubId || !keys.get(key) || keys.get(key) === data.githubId))
+        return invalid('Duplicate repository in portfolio: ' + key);
+      keys.set(key, data.githubId);
+    }
+    if (new Set(repositories.map(({ data }: Repository): RepoId => data.id)).size !== repositories.length)
+      return invalid('The portfolio contains duplicate identifiers.');
+    return { ok: true, value: new Portfolio(repositories) };
   }
-  return checkUnique(repos);
-}
 
-// The text of an exported file. The first versions exported only the list.
-export function parseBackup(content: string): Result<Repo[]> {
-  const data: Result<JsonValue> = parseJson(content);
-  if (!data.ok) return data;
-  if (!isObject(data.value)) return parsePortfolio(data.value);
-  const { schemaVersion = null, repositories }: JsonObject = data.value;
-  if (schemaVersion !== null && schemaVersion !== 1) return invalid('Unknown data format.');
-  return parsePortfolio(repositories);
+  static parse(items: JsonValue | undefined): Result<Portfolio> {
+    if (!isList(items)) return invalid('The JSON file is missing the repositories list.');
+    const repositories: Repository[] = [];
+    for (const item of items) {
+      const repository: Result<Repository> = Repository.parse(item);
+      if (!repository.ok) return repository;
+      repositories.push(repository.value);
+    }
+    return Portfolio.of(repositories);
+  }
+
+  // From the text of an exported file. The first versions exported only the list.
+  static parseBackup(content: string): Result<Portfolio> {
+    const data: Result<JsonValue> = parseJson(content);
+    if (!data.ok) return data;
+    if (!isObject(data.value)) return Portfolio.parse(data.value);
+    const { schemaVersion = null, repositories }: JsonObject = data.value;
+    if (schemaVersion !== null && schemaVersion !== 1) return invalid('Unknown data format.');
+    return Portfolio.parse(repositories);
+  }
+
+  // What a decision about one repository needs to know about all of them.
+  get context(): PortfolioContext {
+    this.#context ??= portfolioContext(this.data);
+    return this.#context;
+  }
+
+  // The entry an address, an open editor or a finished request refers to. An entry added by hand is known by its name
+  // until the first sync gives it GitHub's id, so an id from before that moment is found by name.
+  find(id: string): Repository | undefined {
+    return (
+      this.repositories.find(({ data }: Repository): boolean => data.id === id) ??
+      this.repositories.find(({ data }: Repository): boolean => repoKey(data) === id)
+    );
+  }
+
+  filter(keep: (repo: Repo) => boolean): Portfolio {
+    return new Portfolio(this.repositories.filter(({ data }: Repository): boolean => keep(data)));
+  }
+
+  add(repository: Repository): Result<Portfolio> {
+    return Portfolio.of([...this.repositories, repository]);
+  }
+
+  // Puts `next` in the place of `old`.
+  replace(old: Repository, next: Repository): Result<Portfolio> {
+    return Portfolio.of(this.repositories.map((item: Repository): Repository => (item === old ? next : item)));
+  }
+
+  // Makes a decision, or the recommended one when `decision` is null.
+  decide(repository: Repository, decision: Decision | null, now: number = Date.now()): Portfolio {
+    return this.#map((item: Repository): Repository => {
+      if (item !== repository) return item;
+      return decision ? item.decide(decision, 'manual', '', now, this.context) : item.recommend('', now, this.context);
+    });
+  }
+
+  // Updates the decisions of the repositories that `included` names.
+  reconcile(now: number = Date.now(), included: (repo: Repo) => boolean = (): boolean => true): Portfolio {
+    return this.#map(
+      (item: Repository): Repository => (included(item.data) ? item.reconcile(now, this.context) : item),
+    );
+  }
+
+  // Adds metrics to the repository they were requested for. `read` is the entry as it was then. Meanwhile it may have
+  // been removed or renamed, which drops the metrics, or connected to another package, which drops what was read about
+  // the old one.
+  measure(read: Repo, metrics: Changes): Portfolio {
+    const current: Repository | undefined = this.find(read.id);
+    if (!current || repoKey(current.data) !== repoKey(read)) return this;
+    const {
+      registry,
+      packageName,
+      registryDownloads,
+      registryDependents,
+      packageDeprecated,
+      packageDeprecationNote,
+      ...rest
+    }: Changes = metrics;
+    const samePackage: boolean =
+      current.data.registry === read.registry && current.data.packageName === read.packageName;
+    const next: Repository = current.with(samePackage ? metrics : rest);
+    return this.#map((item: Repository): Repository => (item === current ? next : item));
+  }
+
+  // For changes that keep every id and name, so that the entries stay unique.
+  #map(change: (item: Repository) => Repository): Portfolio {
+    return new Portfolio(this.repositories.map(change));
+  }
 }
 
 // Activity: the last human commit on the default branch. Before commits are read, the last push to any branch.
@@ -740,7 +864,7 @@ export function outsideStars(repo: Repo): number | null {
 // threshold.
 export function portfolioContext(repos: readonly Repo[]): PortfolioContext {
   const active: Repo[] = repos.filter(
-    (repo: Repo): boolean => !repo.id?.startsWith('demo-') && !repo.unavailable && !isArchived(repo),
+    (repo: Repo): boolean => !repo.id.startsWith('demo-') && !repo.unavailable && !isArchived(repo),
   );
   const values: number[] = active
     .map(outsideStars)
@@ -752,8 +876,7 @@ export function portfolioContext(repos: readonly Repo[]): PortfolioContext {
 
 // true or false when known. While the owner's star is unread, raw stars are an upper bound: below the threshold means
 // not starred.
-export function starredState(repo: Repo, context?: Pick<PortfolioContext, 'starThreshold'>): boolean | null {
-  const threshold: number = context?.starThreshold ?? limits.minStars;
+export function starredState(repo: Repo, { starThreshold: threshold }: PortfolioContext): boolean | null {
   const outside: number | null = outsideStars(repo);
   if (outside != null) return outside >= threshold;
   if (repo.stars != null && repo.stars < threshold) return false;
@@ -824,18 +947,25 @@ export type View = Views[number];
 export const views: Views = ['overview', 'maintenance', 'archive', 'archived', 'unavailable'];
 // Which lists a repository is on. It is on exactly one of overview, archived and unavailable. The other two are parts
 // of the overview.
-export function inView(repo: Repo, view: string, now: number = Date.now()): boolean {
+export function inView(repo: Repo, view: View, now: number = Date.now()): boolean {
   if (repo.unavailable || view === 'unavailable') return repo.unavailable && view === 'unavailable';
   if (isArchived(repo) || view === 'archived') return isArchived(repo) && view === 'archived';
   return view === 'maintenance' ? needsAttention(repo, now) : view === 'archive' ? isArchiveCandidate(repo) : true;
 }
 
+// The status filter and the orders of the list, as the page offers them.
+type Statuses = readonly ['attention', 'security', 'stale', 'archive'];
+type Sorts = readonly ['priority', 'backlog', 'internal', 'automated', 'downloads', 'updated', 'name'];
+export type Status = Statuses[number];
+export type Sort = Sorts[number];
+export const statuses: Statuses = ['attention', 'security', 'stale', 'archive'];
+export const sorts: Sorts = ['priority', 'backlog', 'internal', 'automated', 'downloads', 'updated', 'name'];
 export interface Selection {
-  view?: string;
+  view?: View;
   query?: string;
-  decision?: string;
-  health?: string;
-  sort?: string;
+  decision?: Decision | null;
+  status?: Status | null;
+  sort?: Sort;
   hiddenTypes?: ReadonlySet<RepoType>;
   now?: number;
 }
@@ -845,8 +975,8 @@ export function selectRepos(
   {
     view = 'overview',
     query = '',
-    decision = '',
-    health = '',
+    decision = null,
+    status = null,
     sort = 'priority',
     hiddenTypes = new Set<RepoType>(),
     now = Date.now(),
@@ -857,14 +987,14 @@ export function selectRepos(
     if (!inView(repo, view, now) || typesOf(repo).some((type: RepoType): boolean => hiddenTypes.has(type)))
       return false;
     if (decision && repo.decision !== decision) return false;
-    if (health === 'attention' && !needsAttention(repo, now)) return false;
+    if (status === 'attention' && !needsAttention(repo, now)) return false;
     if (
-      health === 'security' &&
+      status === 'security' &&
       !(['attention', 'blocked', 'unknown'].includes(repo.security) || (repo.dependabotOpen ?? 0) > 0)
     )
       return false;
-    if (health === 'stale' && !isStale(repo, now)) return false;
-    if (health === 'archive' && !isArchiveCandidate(repo)) return false;
+    if (status === 'stale' && !isStale(repo, now)) return false;
+    if (status === 'archive' && !isArchiveCandidate(repo)) return false;
     return (
       !needle ||
       [repoKey(repo), repo.packageName, repo.language, repo.notes, repo.lifecycleNote]
@@ -894,7 +1024,7 @@ export interface Figure {
   value: string;
   note: string;
 }
-export function figures(repos: readonly Repo[], view: string, now: number = Date.now()): Figure[] {
+export function figures(repos: readonly Repo[], view: View, now: number = Date.now()): Figure[] {
   const shown: Repo[] = repos.filter((repo: Repo): boolean => inView(repo, view, now));
   const count = (test: (repo: Repo) => boolean): string => formatNumber(shown.filter(test).length);
   // What has never been read is unknown, not zero.
@@ -931,8 +1061,7 @@ export function figures(repos: readonly Repo[], view: string, now: number = Date
     value: sum('openIssues', 'openPrs'),
     note: sum('openIssues') + ' issues · ' + sum('openPrs') + ' PRs',
   };
-  // The same signals as in the rule that recommends ARCHIVE for what nobody uses. Without a registry, downloads do not
-  // count.
+  // The same signals as in the rule that recommends ARCHIVE for what nobody uses.
   const usage: readonly NumericField[] = [
     'registryDownloads',
     'dependents',
@@ -945,12 +1074,7 @@ export function figures(repos: readonly Repo[], view: string, now: number = Date
     icon: 'users',
     tone: 'red',
     value: known(...usage)
-      ? count((repo: Repo): boolean =>
-          usage.some(
-            (key: NumericField): boolean =>
-              (repo[key] ?? 0) > 0 && (key !== 'registryDownloads' || repo.registry !== 'none'),
-          ),
-        )
+      ? count((repo: Repo): boolean => usage.some((key: NumericField): boolean => (repo[key] ?? 0) > 0))
       : formatNumber(null),
     note: 'downloads, dependents or internal users',
   };
@@ -959,9 +1083,7 @@ export function figures(repos: readonly Repo[], view: string, now: number = Date
     icon: 'package',
     tone: 'amber',
     value: count((repo: Repo): boolean => repo.registry !== 'none'),
-    note:
-      count((repo: Repo): boolean => repo.registry !== 'none' && repo.packageDeprecated === true) +
-      ' deprecated or abandoned',
+    note: count((repo: Repo): boolean => repo.packageDeprecated === true) + ' deprecated or abandoned',
   };
   if (view === 'maintenance')
     return [
@@ -1151,7 +1273,10 @@ export function commitDates(commits: readonly Commit[]): Pick<Repo, 'lastChange'
     (commit: Commit): boolean => !botName(commit.author?.name) && !botName(commit.author?.user?.login),
   );
   // When every listed commit is automated, the last human commit is at least as old as the oldest one listed.
-  return { lastChange: commits[0]?.committedDate ?? '', lastCommit: (human ?? commits.at(-1))?.committedDate ?? '' };
+  return {
+    lastChange: dateOf(commits[0]?.committedDate),
+    lastCommit: dateOf((human ?? commits.at(-1))?.committedDate),
+  };
 }
 
 // GitHub lists workflow runs newest first, so the first run seen per workflow is its latest.
@@ -1187,15 +1312,15 @@ export function repositoryMatches(value: JsonValue | undefined, repo: Slug): boo
   return !!slug && repoKey(slug) === repoKey(repo);
 }
 
-export function validPackageName(registry: string, name: JsonValue | undefined): name is string {
+export function validPackageName(registry: PackageRegistry, name: JsonValue | undefined): name is PackageName {
   if (typeof name !== 'string') return false;
   if (registry === 'npm') return /^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/i.test(name);
-  if (registry === 'packagist') return /^[a-z0-9]([_.-]?[a-z0-9]+)*\/[a-z0-9](([_.]|-{1,2})?[a-z0-9]+)*$/.test(name);
-  return false;
+  // Each repetition starts with a separator, so there is only one way to read a name and the check is always fast.
+  return /^[a-z0-9]+(?:[_.-][a-z0-9]+)*\/[a-z0-9]+(?:(?:[_.]|-{1,2})[a-z0-9]+)*$/.test(name);
 }
 
 export function packageUrl(repo: Pick<Repo, 'registry' | 'packageName'>): string {
-  if (!validPackageName(repo.registry, repo.packageName)) return '';
+  if (repo.registry === 'none') return '';
   return repo.registry === 'npm'
     ? 'https://www.npmjs.com/package/' + repo.packageName
     : 'https://packagist.org/packages/' + repo.packageName;

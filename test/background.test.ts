@@ -4,7 +4,7 @@ import { createBackground, type Background, type Request, type WorkerLike } from
 import type { Progress } from '../src/github.ts';
 import type { Answer, Calls, JobName } from '../src/jobs.ts';
 import { fail, ok } from '../src/result.ts';
-import { failsAs, present, unwrap } from './support.ts';
+import { failsAs, present, repoId, unwrap } from './support.ts';
 
 // Stands in for the browser's Worker. `reply` gets each request with the port for its answer.
 interface Sent {
@@ -69,7 +69,7 @@ test('a call starts the worker once, passes its arguments and returns the answer
     );
   });
   assert.equal(workers.length, 0);
-  assert.deepEqual(await Promise.all([call('connect', 'token', { ci: true }), call('refresh', 'gh-1')]), [
+  assert.deepEqual(await Promise.all([call('connect', 'token', { ci: true }), call('refresh', repoId('gh-1'))]), [
     ok('example'),
     ok({ warnings: [] }),
   ]);
@@ -108,7 +108,7 @@ test('stopping ends open calls, and the next call starts a new worker', async ()
   stop('The GitHub connection was closed.');
   for (const answer of await Promise.all(open)) failsAs(answer, 'disconnected', /^The GitHub connection was closed\.$/);
   assert.deepEqual([present(workers[0]).terminated, lost], [true, []]);
-  await call('refresh', 'gh-1');
+  await call('refresh', repoId('gh-1'));
   assert.deepEqual([workers.length, present(workers[1]).terminated], [2, false]);
 });
 

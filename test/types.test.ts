@@ -5,6 +5,26 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { Chart, Point, StackedChart, StackedPoint } from '../src/chart.ts';
+import {
+  Portfolio,
+  recommendDecision,
+  Repository,
+  validPackageName,
+  type DecisionFields,
+  type PackageFields,
+  type PackageName,
+  type Priority,
+  type Repo,
+  type RepoId,
+  type Sort,
+  type Status,
+  type Timestamp,
+  type View,
+} from '../src/core.ts';
+import type { Access, Jobs } from '../src/jobs.ts';
+import type { Notice, Outcome, Task } from '../src/notices.ts';
+import type { Store } from '../src/store.ts';
 
 const root: string = fileURLToPath(new URL('..', import.meta.url));
 
@@ -95,3 +115,119 @@ test('Biome refuses types that say nothing, and caught errors, which have none',
   ];
   assert.deepEqual(untyped(lines), [1, 2, 3, 4, 5, 6, 8]);
 });
+
+const accept = <Type>(_value: Type): void => {};
+// Never called: none of this may compile. `npm run types` fails when a line with @ts-expect-error has no error any
+// more. The lines without one show that the rest of each value is right.
+export function impossible(
+  { repo, repository, name, at }: { repo: Repo; repository: Repository; name: PackageName; at: Timestamp },
+  { task, store, jobs }: { task: Task; store: Store; jobs: Jobs },
+  { point, stack }: { point: Point; stack: StackedChart },
+): void {
+  // Only parse() makes a repository or a portfolio, and nothing edits one in place.
+  // @ts-expect-error
+  new Repository(repo);
+  // @ts-expect-error
+  new Portfolio([repository]);
+  // @ts-expect-error
+  repository.data = repo;
+  // @ts-expect-error
+  repo.notes = 'New';
+  // @ts-expect-error
+  repo.topics.push('new');
+  // A name can be wrong, so it needs parse(), too.
+  repository.with({ notes: 'New' });
+  // @ts-expect-error
+  repository.with({ name: 'new' });
+  // Neither can an id change on its own: another entry may have it.
+  // @ts-expect-error
+  repository.with({ id: repo.id });
+  // @ts-expect-error
+  repository.with({ githubId: 2 });
+  // @ts-expect-error
+  store.replace([repo]);
+
+  // Text becomes an id, a package name or a date only by its check, and a list of values has no others.
+  accept<[PackageName, Timestamp]>([name, at]);
+  // @ts-expect-error
+  accept<RepoId>('gh-1');
+  // @ts-expect-error
+  accept<PackageName>('left-pad');
+  // @ts-expect-error
+  accept<Timestamp>('2026-01-01');
+  // @ts-expect-error
+  jobs.history('npm', 'left-pad');
+  jobs.history('npm', name);
+  // @ts-expect-error
+  validPackageName('none', 'left-pad');
+  // @ts-expect-error
+  accept<View>('all');
+  // @ts-expect-error
+  accept<Sort>('stars');
+  // @ts-expect-error
+  accept<Status>('new');
+  // @ts-expect-error
+  accept<Priority>(6);
+
+  // Without a registry there is no package.
+  const none: PackageFields = {
+    registry: 'none',
+    packageName: '',
+    registryDownloads: null,
+    registryDependents: null,
+    packageDeprecated: null,
+    packageDeprecationNote: '',
+  };
+  accept<PackageFields>({ ...none });
+  accept<PackageFields>({ ...none, registry: 'npm', packageName: name, registryDownloads: 5 });
+  // @ts-expect-error
+  accept<PackageFields>({ ...none, packageName: name });
+  // @ts-expect-error
+  accept<PackageFields>({ ...none, registryDownloads: 5 });
+  // @ts-expect-error
+  accept<PackageFields>({ ...none, registryDependents: 5 });
+  // @ts-expect-error
+  accept<PackageFields>({ ...none, packageDeprecated: true });
+  // @ts-expect-error
+  accept<PackageFields>({ ...none, packageDeprecationNote: 'Use another one' });
+  // @ts-expect-error
+  accept<PackageFields>({ ...none, registry: 'npm' });
+
+  // Without a decision there is nobody who made it, and no reason. One that was made says who did.
+  const undecided: DecisionFields = { decision: null, decisionSource: '', decisionReason: '', decisionBasis: null };
+  accept<DecisionFields>({ ...undecided });
+  accept<DecisionFields>({ ...undecided, decision: 'KEEP', decisionSource: 'manual' });
+  // @ts-expect-error
+  accept<DecisionFields>({ ...undecided, decisionSource: 'manual' });
+  // @ts-expect-error
+  accept<DecisionFields>({ ...undecided, decisionReason: 'Selected manually.' });
+  // @ts-expect-error
+  accept<DecisionFields>({ ...undecided, decision: 'KEEP' });
+  // Nobody can forget what a decision needs to know about the portfolio.
+  recommendDecision(repo, 0, { starThreshold: 2, settled: false });
+  // @ts-expect-error
+  recommendDecision(repo, 0);
+
+  // What can be tried again has failed.
+  accept<Notice>({ id: 'n1', at: 0, message: 'Failed.', read: false, error: true, retry: task });
+  // @ts-expect-error
+  accept<Notice>({ id: 'n1', at: 0, message: 'Failed.', read: false, error: false, retry: task });
+  accept<Outcome>({ message: 'Failed.', retry: task });
+  // @ts-expect-error
+  accept<Outcome>({ message: 'Failed.', retry: task, error: false });
+
+  // A stack has parts, and so has each of its points.
+  accept<Chart>({ ...stack, kind: 'stack' });
+  accept<StackedPoint>({ ...point, parts: [1, 2] });
+  // @ts-expect-error
+  accept<StackedPoint>(point);
+  // @ts-expect-error
+  accept<StackedPoint>({ ...point, parts: [] });
+  // @ts-expect-error
+  accept<Chart>({ kind: 'stack', unit: stack.unit, columns: [], marks: [], points: stack.points });
+
+  // A token that GitHub accepted belongs to somebody.
+  accept<Access>({ token: 'token', login: 'example', options: {} });
+  // @ts-expect-error
+  accept<Access>({ token: 'token', options: {} });
+}

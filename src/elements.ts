@@ -346,7 +346,7 @@ function pageParts(repo: core.Repo, back: Link): string[] {
         repo.decisionSource === 'automatic' ? 'Recommended automatically' : 'Selected manually',
         repo.decisionReason || 'Existing decision retained.',
       ];
-  const history: string = [...(repo.decisionHistory ?? [])]
+  const history: string = [...repo.decisionHistory]
     .reverse()
     .map(
       (entry: core.DecisionEntry): string =>
@@ -401,7 +401,7 @@ function pageParts(repo: core.Repo, back: Link): string[] {
         ['topics', topicList],
         ['license', esc(repo.license || '—')],
         ['default-branch', esc(repo.defaultBranch || '—')],
-        ['package', repo.registry !== 'none' && repo.packageName ? esc(registry + ' · ' + repo.packageName) : '—'],
+        ['package', repo.registry !== 'none' ? esc(registry + ' · ' + repo.packageName) : '—'],
       ]) +
       '</dl></article>',
     '<article class="repo-card"><h2>Decision</h2><div class="repo-decision">' +
@@ -622,7 +622,7 @@ export class DataChart extends HTMLElement {
     const marks: string = chart?.marks.length
       ? ' <span class="chart-key"><svg width="9" height="8" aria-hidden="true"><path class="chart-mark" d="M0 0h9l-4.5 8z"/></svg> Release</span>'
       : '';
-    const parts: string = (chart?.parts ?? [])
+    const parts: string = (chart?.kind === 'stack' ? chart.parts : [])
       .map(
         (name: string, index: number): string =>
           ' <span class="chart-key"><svg width="9" height="9" aria-hidden="true"><rect class="chart-part-' +
