@@ -1,7 +1,7 @@
 # The tools that npm does not install. The packages are in package.json.
 [tools]
 node = ["26", "24"] # The first is the one in use. CI tests both, and mise.lock has the exact versions.
-rumdl = "0.4.4"
+rumdl = "v0.4.5"
 arbitre = "3.2.0"
 prek = "0.6.2"
 
