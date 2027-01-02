@@ -29,7 +29,7 @@
     "@npm/types": "2.1.0",
     "@octokit/graphql-schema": "16.0.0",
     "@octokit/openapi-types": "30.0.0",
-    "@types/node": "22.20.8",
+    "@types/node": "26.6.12",
     "esbuild": "0.28.2",
     "fake-indexeddb": "6.2.9",
     "gql.tada": "1.11.7",
