@@ -85,7 +85,6 @@ interface Listed
     Pick<
       core.Repo,
       | 'archived'
-      | 'visibility'
       | 'fork'
       | 'template'
       | 'mirror'
@@ -97,6 +96,7 @@ interface Listed
       | 'language'
     > {
   githubId: number;
+  visibility: core.Visibility;
   stars?: number | null;
 }
 type Finder = (repo: core.Repo) => Listed | undefined;
@@ -194,6 +194,12 @@ function limited(message: string, response: Response): Failed {
 }
 
 const invalidMetadata: Failed = fail('invalid', 'GitHub returned invalid repository metadata.');
+// GitHub's names for who can see a repository, all of them: the compiler refuses this when the schema gets another one.
+const visibilities: Record<Metadata['visibility'], core.Visibility> = {
+  PUBLIC: 'public',
+  PRIVATE: 'private',
+  INTERNAL: 'internal',
+};
 const licenseOf = (id: string): string => (id === 'NOASSERTION' ? '' : id);
 
 // The Meta fragment as stored fields. Stars are absent: only refresh writes them, together with your own star.
@@ -205,7 +211,7 @@ function metadata(node: Metadata): Result<Listed> {
     ...slug,
     githubId,
     archived: node.isArchived,
-    visibility: core.oneOf(core.visibilities, node.visibility.toLowerCase()) ?? '',
+    visibility: visibilities[node.visibility],
     fork: node.isFork,
     template: node.isTemplate,
     mirror: !!node.mirrorUrl,

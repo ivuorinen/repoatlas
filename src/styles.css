@@ -1354,11 +1354,15 @@ dialog {
   box-shadow: 0 24px 80px var(--dialog-shadow);
   color: var(--ink);
 }
-/* The body takes the height that the head and the foot leave, and only the body scrolls. */
+dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+/* The body takes the height that the head, the foot and the messages leave, and only the body scrolls. */
 dialog > form {
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 28px);
+  min-height: 0;
 }
 dialog::backdrop {
   background: var(--backdrop);
@@ -1393,6 +1397,8 @@ dialog::backdrop {
 .modal-body {
   padding: 19px 24px;
   overflow: auto;
+  /* Keeps the label of a field in sight that the focus scrolls to. */
+  scroll-padding-top: 40px;
 }
 .form-grid {
   display: grid;
@@ -1599,6 +1605,16 @@ toast-list {
   justify-items: end;
   max-width: min(420px, calc(100vw - 20px));
   pointer-events: none;
+}
+/* In a dialog they get a place of their own below the buttons, so that they cover neither these nor a field. */
+dialog > toast-list {
+  position: static;
+  flex: none;
+  max-width: none;
+  overflow: clip;
+}
+dialog .toast {
+  margin: 0 24px 14px;
 }
 /* The space between two is a margin, because it closes together with the height. */
 .toast {
@@ -1821,6 +1837,9 @@ toast-list {
   }
   .modal-foot {
     padding: 12px 18px;
+  }
+  dialog .toast {
+    margin-inline: 18px;
   }
   .footer {
     flex-direction: column;

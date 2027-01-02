@@ -1,7 +1,7 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -100,6 +100,23 @@ test('Biome accepts declarations with written types, and what cannot have one', 
     'const last = 1;', // Shows that Biome read the file.
   ];
   assert.deepEqual(untyped(lines), [lines.length]);
+});
+
+// A comment can turn every one of these checks off, so each place that does is named here. `@ts-expect-error` is not
+// among them: the compiler refuses one that is not needed.
+test('nothing else turns a check of the types off', (): void => {
+  const off: RegExp =
+    /biome-ignore(?:-all|-start)?\s+lint(?:\/plugin[^:]*)?:|type-coverage:(?:ignore)|@ts-(?:ignore|nocheck)/g;
+  const found: [string, number][] = globSync('{src,test,scripts}/**/*.ts', { cwd: root })
+    .sort()
+    .map((file: string): [string, number] => [file, readFileSync(join(root, file), 'utf8').match(off)?.length ?? 0]);
+  assert.deepEqual(
+    found.filter(([, count]: [string, number]): boolean => count > 0),
+    [
+      ['src/queries.ts', 2],
+      ['src/result.ts', 1],
+    ],
+  );
 });
 
 test('Biome refuses types that say nothing, and caught errors, which have none', (): void => {

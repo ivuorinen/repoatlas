@@ -26,7 +26,7 @@ export async function attempt<Value>(
 ): Promise<Result<Value>> {
   try {
     return ok(await run());
-    // biome-ignore lint/plugin: this is attempt().
+    // biome-ignore lint/plugin/types: this is attempt().
   } catch (error) {
     return fail(kind, message || (error instanceof Error && error.message) || 'Request failed.');
   }

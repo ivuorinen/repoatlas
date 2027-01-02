@@ -731,6 +731,16 @@ for (const key of editable) {
   part(document, 'label[for=' + key + ']', Element).after(link);
 }
 
+// Says at a field what is wrong with it and puts the focus there, as the browser itself does for a required one. The
+// next input or click takes it back, which also is before the browser looks at the fields of a form again.
+function complain(id: string, message: string): void {
+  const wrong: ReturnType<typeof field> = field(id);
+  wrong.setCustomValidity(message);
+  wrong.reportValidity();
+  for (const type of ['input', 'click'])
+    document.addEventListener(type, (): void => wrong.setCustomValidity(''), { once: true });
+}
+
 // The editor's fields as text. `shown` is what it was opened with: a field that still has that text was not edited.
 const formValues = (): Record<string, string> =>
   Object.fromEntries(['repoSlug', ...editable].map((key: string): [string, string] => [key, field(key).value]));
@@ -795,7 +805,7 @@ $('repoForm').addEventListener('submit', async (event: SubmitEvent): Promise<voi
   event.preventDefault();
   const slug: core.Slug | null = core.parseRepo(field('repoSlug').value);
   if (!slug) {
-    toast('Enter a valid GitHub identifier in owner/repository format.', true);
+    complain('repoSlug', 'Enter a valid GitHub identifier in owner/repository format.');
     return;
   }
   const id: string = field('repoId').value;
@@ -804,9 +814,14 @@ $('repoForm').addEventListener('submit', async (event: SubmitEvent): Promise<voi
   // The name of a package means nothing without its registry, so both are saved when one was edited.
   const paired: readonly EditableField[] =
     edited('registry') || edited('packageName') ? ['registry', 'packageName'] : [];
+  let wrong: string = ''; // The field that keeps this from being saved.
+  const refuse = (key: string, message: string): Failed => {
+    wrong = key;
+    return fail('invalid', message);
+  };
   // Everything is worked out from `current`, because a sync or another tab may have changed the entry since the editor
   // opened.
-  const saved: boolean = await save((current: core.Portfolio): Result<core.Portfolio> => {
+  const change: Change = (current: core.Portfolio): Result<core.Portfolio> => {
     const old: core.Repository | undefined = id ? current.find(id) : undefined;
     if (id && !old) return fail('missing', 'This repository is no longer in the portfolio.');
     // An untouched name is not a request for another repository, even when a sync saved a rename meanwhile.
@@ -814,7 +829,7 @@ $('repoForm').addEventListener('submit', async (event: SubmitEvent): Promise<voi
     const key: string = core.repoKey({ owner, name });
     const same: core.Repo | null = old && core.repoKey(old.data) === key ? old.data : null;
     if (!same && current.data.some((repo: core.Repo): boolean => core.repoKey(repo) === key))
-      return fail('invalid', 'This repository is already in the portfolio.');
+      return refuse('repoSlug', 'This repository is already in the portfolio.');
     const values: Record<string, string | undefined> = Object.fromEntries(
       editable
         .filter(
@@ -834,8 +849,8 @@ $('repoForm').addEventListener('submit', async (event: SubmitEvent): Promise<voi
     const { registry, packageName }: core.Repo = updated.data;
     // A registry is only saved with a valid package name.
     if (registry !== (values.registry ?? same?.registry))
-      return fail(
-        'invalid',
+      return refuse(
+        'packageName',
         form.registry === 'packagist'
           ? 'Enter a valid Packagist package name, such as vendor/package.'
           : 'Enter a valid npm package name, such as @scope/package.',
@@ -855,8 +870,15 @@ $('repoForm').addEventListener('submit', async (event: SubmitEvent): Promise<voi
       ? next.value.decide(updated, choice)
       : next.value;
     return ok(decided.reconcile(Date.now(), (repo: core.Repo): boolean => repo.id === updated.data.id));
-  });
-  if (!saved) return;
+  };
+  const saved: Result<core.Portfolio> = await stored(
+    (store: Store): Promise<Result<core.Portfolio>> => store.update(change),
+  );
+  if (!saved.ok && wrong) {
+    complain(wrong, saved.failure.message);
+    return;
+  }
+  if (!settle(saved)) return;
   $('repoDialog', HTMLDialogElement).close();
   toast('Portfolio details saved.' + (id || login ? '' : ' Connect a GitHub token to read its metrics.'));
   const added: core.Repository | undefined = id ? undefined : portfolio.find(core.repoKey(slug));
@@ -1035,7 +1057,7 @@ $('publicForm').addEventListener('submit', (event: SubmitEvent): void => {
   event.preventDefault();
   const name: string | null = core.parseUser(field('publicUser').value);
   if (!name) {
-    toast('Enter a GitHub username, such as octocat.', true);
+    complain('publicUser', 'Enter a GitHub username, such as octocat.');
     return;
   }
   during('importPublic', (): Promise<void> => {
@@ -1103,7 +1125,7 @@ $('connectionForm').addEventListener('submit', async (event: SubmitEvent): Promi
   event.preventDefault();
   const token: string = field('githubToken').value.trim();
   if (!token && !login) {
-    toast('Enter a GitHub token.', true);
+    complain('githubToken', 'Enter a GitHub token.');
     return;
   }
   const open: boolean | undefined = await during('connect', async (): Promise<boolean> => {
