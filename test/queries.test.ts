@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validate } from '@octokit/graphql-schema';
 import * as queries from '../src/queries.ts';
+import { present } from './support.ts';
 
 // At run time a document is its query string; the types say otherwise.
-const documents: [string, string][] = Object.entries(queries as unknown as Record<string, string>);
+const documents: [string, string][] = Object.entries(queries).map(
+  ([name, document]: [string, (typeof queries)[keyof typeof queries]]): [string, string] => [name, String(document)],
+);
 
 test('every query is valid against the published GitHub schema', (): void => {
   assert.equal(documents.length, 9);
@@ -18,8 +21,8 @@ test('every query is valid against the published GitHub schema', (): void => {
 
 // tsc accepts a misspelled field in a query, so this is the check that catches one.
 test('schema validation catches a misspelled field', (): void => {
-  const source: string = queries.metrics as unknown as string;
+  const source: string = String(queries.metrics);
   const errors: ReturnType<typeof validate> = validate(source.replace('stargazerCount', 'stargazersCount'));
   assert.equal(errors.length, 1);
-  assert.match(errors[0]!.message, /stargazersCount/);
+  assert.match(present(errors[0]).message, /stargazersCount/);
 });

@@ -50,6 +50,8 @@ test('Biome refuses every declaration without a written type', (): void => {
     'call(c => c);',
     'call(({ d }): void => {});',
     'for (let i = 0; i < 1; i++);',
+    'class C { constructor(a) {} }',
+    'class D { set e(a) {} }',
   ];
   assert.deepEqual(
     [...new Set(untyped(lines))].sort((a: number, b: number): number => a - b),
@@ -78,4 +80,18 @@ test('Biome accepts declarations with written types, and what cannot have one', 
     'const last = 1;', // Shows that Biome read the file.
   ];
   assert.deepEqual(untyped(lines), [lines.length]);
+});
+
+test('Biome refuses types that say nothing, and caught errors, which have none', (): void => {
+  const lines: string[] = [
+    'let a: unknown;',
+    'let b: Record<string, unknown[]>;',
+    'function c(d: unknown): void {}',
+    'type E = { f: unknown };',
+    'let g: H = i as unknown as H;',
+    'try { j(); } catch (k) {}',
+    'try { j(); } catch { l(); } finally {}', // Nothing is caught here.
+    'const last = 1;',
+  ];
+  assert.deepEqual(untyped(lines), [1, 2, 3, 4, 5, 6, 8]);
 });

@@ -13,13 +13,11 @@
   },
   // It would sort the imports, and their order is the order in which the modules run.
   "assist": { "enabled": false },
-  // Refuses everything without a written type.
+  // Refuses everything without a written type, and types that say nothing.
   "plugins": ["./types.grit"],
   "linter": {
     "rules": {
       "style": {
-        // tsconfig.json checks every indexed access, so a ! says what the author knows.
-        "noNonNullAssertion": "off",
         "useTemplate": "off",
         "noDescendingSpecificity": "off"
       },

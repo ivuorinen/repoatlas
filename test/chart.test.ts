@@ -14,6 +14,7 @@ import {
 } from '../src/chart.ts';
 import type { Week, Version } from '../src/registries.ts';
 import type { Release, OpenedWeek } from '../src/core.ts';
+import { present } from './support.ts';
 
 const day: number = 86400000;
 const first: number = Date.parse('2025-06-23');
@@ -36,12 +37,14 @@ const releases = (count: number, value: (index: number) => number = (index: numb
       downloads: value(index),
     }),
   );
+// What was opened in a week: internal, external and automated.
+type Opened = [number, number, number];
 const opened = (
   count: number,
-  value: (index: number) => number[] = (index: number): number[] => [index, 1, index % 3],
+  value: (index: number) => Opened = (index: number): Opened => [index, 1, index % 3],
 ): OpenedWeek[] =>
   weeks(count).map(({ start }: Week, index: number): OpenedWeek => {
-    const [internal, external, automated]: [number, number, number] = value(index) as [number, number, number];
+    const [internal, external, automated]: Opened = value(index);
     return { start, internal, external, automated };
   });
 // A mark of a version, and a text below the chart, as they were drawn.
@@ -55,7 +58,7 @@ interface DrawnText {
 }
 const texts = (svg: string, style: string): string[] =>
   [...svg.matchAll(RegExp('<text class="chart-' + style + '"[^>]*>([^<]*)</text>', 'g'))].map(
-    (match: RegExpExecArray): string => match[1]!,
+    ([, text = '']: RegExpExecArray): string => text,
   );
 
 // Everything is inside the picture, and no number went wrong on the way.
@@ -107,7 +110,7 @@ test('the scale starts at zero, has round whole steps and holds the highest valu
     );
     const labels: string[] = texts(svg, 'tick').filter((text: string): boolean => /^[\d,.]+[KM]?$/.test(text));
     assert.deepEqual(labels, ticks, String(highest));
-    assert.ok(y[0]! <= y[1]!);
+    assert.ok(present(y[0]) <= present(y[1]));
   }
 });
 
@@ -125,10 +128,10 @@ test('versions of one week share a mark that names the roundest', (): void => {
   );
   assert.deepEqual(texts(check(chart, 700).svg, 'mark-label').sort(), ['2.0.0 +2', '2.1.0']);
   assert.deepEqual(
-    [chart.points[1]!.detail, chart.points[2]!.detail, chart.points[5]!.detail],
+    [present(chart.points[1]).detail, present(chart.points[2]).detail, present(chart.points[5]).detail],
     ['1.9.9, 2.0.0, 2.0.1', '', '2.1.0'],
   );
-  assert.match(chart.points[1]!.label, /^Jun 30\s–\sJul 6, 2025$/);
+  assert.match(present(chart.points[1]).label, /^Jun 30\s–\sJul 6, 2025$/);
   assert.equal((check(chart, 700).svg.match(/class="chart-mark"/g) ?? []).length, 2);
 });
 
@@ -150,7 +153,7 @@ test('a mark stands above the point of its week and keeps its size when releases
   );
   for (const point of [0, 1, 42])
     assert.ok(
-      marks.some((mark: DrawnMark): boolean => Math.abs(mark.at - x[point]!) < 0.2),
+      marks.some((mark: DrawnMark): boolean => Math.abs(mark.at - present(x[point])) < 0.2),
       String(point),
     );
 });
@@ -172,12 +175,12 @@ test('labels of releases appear where there is room, major versions first', (): 
 });
 
 test('releases become bars in the order they came out, and the highest shows its number', (): void => {
-  const chart: Chart = releasesChart(releases(4, (index: number): number => [3, 0, 12345, 8][index]!));
+  const chart: Chart = releasesChart(releases(4, (index: number): number => present([3, 0, 12345, 8][index])));
   assert.deepEqual(
     chart.points.map((point: Point): string => point.label),
     ['v1.3', 'v1.2', 'v1.1', 'v1.0'],
   );
-  assert.equal(chart.points.at(-1)!.detail, 'Jun 23, 2025 · pre-release');
+  assert.equal(present(chart.points.at(-1)).detail, 'Jun 23, 2025 · pre-release');
   const { svg }: Drawing = check(chart, 700);
   assert.equal((svg.match(/class="chart-bar"/g) ?? []).length, 3, 'nothing is drawn for zero');
   assert.deepEqual(texts(svg, 'value'), ['12.3K']);
@@ -206,7 +209,7 @@ test('each date belongs to the name above it, and the newest release has both', 
     const { svg }: Drawing = check(chart, width);
     const row = (y: number): DrawnText[] =>
       [...svg.matchAll(RegExp('<text class="chart-[^"]*" x="([^"]+)" y="' + y + '"[^>]*>([^<]*)<', 'g'))].map(
-        (match: RegExpExecArray): DrawnText => ({ x: Number(match[1]), text: match[2]! }),
+        (match: RegExpExecArray): DrawnText => ({ x: Number(match[1]), text: present(match[2]) }),
       );
     const names: DrawnText[] = row(chartHeight - 21);
     const dates: DrawnText[] = row(chartHeight - 6);
@@ -217,7 +220,10 @@ test('each date belongs to the name above it, and the newest release has both', 
           Math.abs(other.x - date.x) < Math.abs(nearest.x - date.x) ? other : nearest,
       );
       assert.equal(
-        chart.points.find((point: Point): boolean => point.label === name.text)!.detail.replace(' · pre-release', ''),
+        present(chart.points.find((point: Point): boolean => point.label === name.text)).detail.replace(
+          ' · pre-release',
+          '',
+        ),
         date.text,
         count + ' at ' + width,
       );
@@ -231,16 +237,13 @@ test('each date belongs to the name above it, and the newest release has both', 
 });
 
 test('opened work becomes one bar per week, stacked by who opened it', (): void => {
+  const counts: Opened[] = [
+    [4, 2, 6],
+    [0, 0, 3],
+    [0, 0, 0],
+  ];
   const chart: Chart = openedChart(
-    opened(
-      3,
-      (index: number): number[] =>
-        [
-          [4, 2, 6],
-          [0, 0, 3],
-          [0, 0, 0],
-        ][index]!,
-    ),
+    opened(3, (index: number): Opened => present(counts[index])),
     ['PR', 'PRs'],
   );
   assert.deepEqual(
@@ -257,7 +260,7 @@ test('opened work becomes one bar per week, stacked by who opened it', (): void 
   );
   // The key of the chart names the parts in the order in which the points have them.
   assert.deepEqual(chart.parts, ['Internal', 'External', 'Automated']);
-  assert.deepEqual(chart.points[0]!.parts, [4, 2, 6]);
+  assert.deepEqual(present(chart.points[0]).parts, [4, 2, 6]);
   const { svg, y }: Drawing = check(chart, 700);
   const parts: RegExpExecArray[] = [
     ...svg.matchAll(/class="chart-bar chart-part-(\d)" data-point="(\d)"[^>]* d="([^"]+)"/g),
@@ -268,36 +271,36 @@ test('opened work becomes one bar per week, stacked by who opened it', (): void 
     'nothing is drawn for zero',
   );
   assert.deepEqual(texts(svg, 'value'), ['12']);
-  // The parts of a week are as high as its total, and each begins where the one below it ends, except for the gap between them.
+  // The parts of a week are as high as its total, and each begins where the one below it ends, except for the gap
+  // between them.
   const floor: number = chartHeight - 24;
-  const scale: number = (floor - y[0]!) / 12;
+  const scale: number = (floor - present(y[0])) / 12;
   const edges: number[][] = parts.map((match: RegExpExecArray): number[] => {
-    const [, bottom, up, round]: number[] = /^M[\d.]+ ([\d.]+)v(-?[\d.]+)q0 (-?[\d.]+)/.exec(match[3]!)!.map(Number);
-    return [bottom!, bottom! + up! + round!];
+    const [, bottom, up, round]: number[] = present(
+      /^M[\d.]+ ([\d.]+)v(-?[\d.]+)q0 (-?[\d.]+)/.exec(present(match[3])),
+    ).map(Number);
+    return [present(bottom), present(bottom) + present(up) + present(round)];
   });
   const expected: number[][] = [
     [floor, floor - 4 * scale + 2],
     [floor - 4 * scale, floor - 6 * scale + 2],
-    [floor - 6 * scale, y[0]!],
-    [floor, y[1]!],
+    [floor - 6 * scale, present(y[0])],
+    [floor, present(y[1])],
   ];
   for (const [index, [bottom, top]] of edges.entries()) {
-    assert.ok(Math.abs(bottom! - expected[index]![0]!) < 0.2, 'bottom of part ' + index);
-    assert.ok(Math.abs(top! - expected[index]![1]!) < 0.2, 'top of part ' + index);
+    assert.ok(Math.abs(present(bottom) - present(present(expected[index])[0])) < 0.2, 'bottom of part ' + index);
+    assert.ok(Math.abs(present(top) - present(present(expected[index])[1])) < 0.2, 'top of part ' + index);
   }
 });
 
 test('the table of opened work has a column per group and the total', (): void => {
+  const counts: Opened[] = [
+    [4, 2, 1234],
+    [0, 0, 3],
+  ];
   const html: string = table(
     openedChart(
-      opened(
-        2,
-        (index: number): number[] =>
-          [
-            [4, 2, 1234],
-            [0, 0, 3],
-          ][index]!,
-      ),
+      opened(2, (index: number): Opened => present(counts[index])),
       ['issue', 'issues'],
     ),
   );
@@ -332,6 +335,6 @@ test('the table has every number in full, newest first', (): void => {
     .split('<tr>')
     .slice(2);
   assert.equal(rows.length, 3);
-  assert.match(rows[0]!, /2,469,134/);
-  assert.match(rows[2]!, /<td>0<\/td><td>1\.0\.0<\/td>/);
+  assert.match(present(rows[0]), /2,469,134/);
+  assert.match(present(rows[2]), /<td>0<\/td><td>1\.0\.0<\/td>/);
 });

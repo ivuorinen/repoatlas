@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { markRead, merge, newest, record, type Notice, type Outcome, type Place, type Task } from '../src/notices.ts';
+import { present } from './support.ts';
 
 const sync = (account: string = 'octocat'): Task => ({ job: 'sync', account });
 const refresh = (...ids: string[]): Task => ({ job: 'refresh', ids });
 const load = (user: string = 'octocat'): Task => ({ job: 'import', user });
 
-// The list after these outcomes, one second apart. The entries get the ids n1, n2 and so on. Repositories in `gone` were removed.
-// Every list is frozen, so a function that changes the one it was given fails.
+// The list after these outcomes, one second apart. The entries get the ids n1, n2 and so on. Repositories in `gone`
+// were removed. Every list is frozen, so a function that changes the one it was given fails.
 function after(
   outcomes: (Outcome | 'read')[],
   { max = 100, moved = {}, gone = [] }: { max?: number; moved?: Record<string, string>; gone?: string[] } = {},
@@ -118,12 +119,12 @@ test('the same reason is one entry, another reason is another one, and no reposi
 });
 
 test('a failure that goes on stays read, and one more repository makes it news', (): void => {
-  assert.equal(after([failedSync, 'read', failedSync])[0]!.read, true);
-  assert.equal(after([failedSync, 'read', { ...failedSync, message: 'GitHub is down.' }])[0]!.read, false);
-  assert.equal(after([failedSync, failedSync])[0]!.read, false);
-  assert.equal(after([failed('a', 'b'), 'read', failed('b')])[0]!.read, true);
-  assert.equal(after([failed('a', 'b'), 'read', failed('b', 'c')])[0]!.read, false);
-  assert.equal(after([failedSync, 'read', { ran: sync(), message: '1 added.' }])[0]!.read, false);
+  assert.equal(present(after([failedSync, 'read', failedSync])[0]).read, true);
+  assert.equal(present(after([failedSync, 'read', { ...failedSync, message: 'GitHub is down.' }])[0]).read, false);
+  assert.equal(present(after([failedSync, failedSync])[0]).read, false);
+  assert.equal(present(after([failed('a', 'b'), 'read', failed('b')])[0]).read, true);
+  assert.equal(present(after([failed('a', 'b'), 'read', failed('b', 'c')])[0]).read, false);
+  assert.equal(present(after([failedSync, 'read', { ran: sync(), message: '1 added.' }])[0]).read, false);
 });
 
 test('an entry follows an id that changed and goes with a repository that was removed', (): void => {
@@ -193,5 +194,5 @@ test('several retries become one sync per account, one refresh and one import pe
 
 test('the list is shown newest first in whatever order the database returns it', (): void => {
   const list: Notice[] = after([{ message: '1' }, { message: '2' }, { message: '3' }]);
-  assert.deepEqual(newest([list[1]!, list[2]!, list[0]!]), list);
+  assert.deepEqual(newest([present(list[1]), present(list[2]), present(list[0])]), list);
 });

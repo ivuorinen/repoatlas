@@ -1,7 +1,17 @@
+import type { components } from '@octokit/openapi-types';
 import type { TadaDocumentNode } from 'gql.tada';
+import type { JsonObject, JsonValue } from 'type-fest';
 import * as core from './core.ts';
 import * as queries from './queries.ts';
-import { createRegistries, HttpError, type Missing, type PackageMetrics, type Registries } from './registries.ts';
+import {
+  createRegistries,
+  type DetectedPackage,
+  type Manifests,
+  type Missing,
+  type PackageMetrics,
+  type Registries,
+} from './registries.ts';
+import { attempt, fail, guard, ok, type Failed, type Result } from './result.ts';
 import type { Store } from './store.ts';
 
 const githubOrigin: string = 'https://api.github.com';
@@ -12,16 +22,20 @@ const tooMany: string =
   core.formatNumber(maxItems) +
   ' results. The previous metric was kept instead of using a partial count.';
 const rateLimitMessage: string = 'The GitHub API rate limit was reached.';
+const unexpected: Failed = fail('invalid', 'GitHub returned an unexpected response.');
+const incomplete: Failed = fail('invalid', 'GitHub returned an incomplete list.');
 
+// An error in a GraphQL answer. `path` starts with the alias of the part that failed; without one it concerns all of
+// them.
 export interface ApiError {
   type?: string;
   message: string;
-  path?: (string | number)[];
+  path?: readonly JsonValue[];
 }
-interface Alert {
-  security_advisory?: { severity?: string };
-  security_vulnerability?: { severity?: string };
-}
+// GitHub's REST answers, by the field names that its description promises.
+type Alert = core.Unchecked<components['schemas']['dependabot-alert']>;
+type PublicRepo = core.Unchecked<components['schemas']['minimal-repository']>;
+type Runs = core.Unchecked<{ workflow_runs: components['schemas']['workflow-run'][] }>;
 export interface RefreshOptions {
   security?: boolean;
   ci?: boolean;
@@ -64,8 +78,8 @@ type PageQuery<Node> = TadaDocumentNode<
 type OpenedQuery = TadaDocumentNode<queries.Opened, { owner: string; name: string; after?: string | null }>;
 
 type Patch = Partial<core.Repo>;
-// What a repository on a list from GitHub says about itself, as stored fields. Only the public list has stars, because there is
-// no own star to read with them.
+// What a repository on a list from GitHub says about itself, as stored fields. Only the public list has stars, because
+// there is no own star to read with them.
 interface Listed
   extends core.Slug,
     Pick<
@@ -83,7 +97,7 @@ interface Listed
       | 'language'
     > {
   githubId: number;
-  stars?: number;
+  stars?: number | null;
 }
 type Finder = (repo: core.Repo) => Listed | undefined;
 type Keep = (repo: core.Repo, reason: string) => void;
@@ -100,10 +114,6 @@ interface SavedList {
 interface Answer<Data> {
   data: Data | null;
   errors: ApiError[];
-}
-interface OpenedPage {
-  nodes: core.DatedItem[];
-  pageInfo: PageInfo;
 }
 // The answers of the jobs. They only sum up what happened.
 export interface SyncSummary extends ListSummary {
@@ -140,24 +150,12 @@ export type Refreshable = core.Slug & Patch;
 type Changeable = Pick<Store, 'update'>;
 type Readable = Pick<Store, 'all' | 'update'>;
 export interface GitHubClient {
-  verify(): Promise<string>;
-  refresh(repo: Refreshable, options?: RefreshOptions): Promise<Refreshed>;
-  refreshMany(store: Changeable, repos: readonly core.Repo[], options: RefreshOptions): Promise<BatchResult>;
-  syncOwned(store: Readable, account: string, options?: RefreshOptions): Promise<SyncResult>;
-  importPublic(store: Readable, username: string): Promise<ImportResult>;
-  opened(repo: Refreshable, kind: OpenedKind, now?: number): Promise<core.OpenedWork>;
-}
-
-class GitHubError extends Error {
-  rateLimited: boolean;
-  permission: string; // The permission the token lacks, when that is the reason.
-  response?: Response;
-  constructor(message: string, rateLimited: boolean = false, permission: string = '', response?: Response) {
-    super(message);
-    this.rateLimited = rateLimited;
-    this.permission = permission;
-    this.response = response;
-  }
+  verify(): Promise<Result<string>>;
+  refresh(repo: Refreshable, options?: RefreshOptions): Promise<Result<Refreshed>>;
+  refreshMany(store: Changeable, repos: readonly core.Repo[], options: RefreshOptions): Promise<Result<BatchResult>>;
+  syncOwned(store: Readable, account: string, options?: RefreshOptions): Promise<Result<SyncResult>>;
+  importPublic(store: Readable, username: string): Promise<Result<ImportResult>>;
+  opened(repo: Refreshable, kind: OpenedKind, now?: number): Promise<Result<core.OpenedWork>>;
 }
 
 const denied = (error: ApiError): boolean => error.type === 'FORBIDDEN' && /not accessible by/i.test(error.message);
@@ -172,80 +170,120 @@ export function explain(error: ApiError, permission: string): string {
   return error.message || 'Request failed.';
 }
 
-function failure(error: ApiError, permission: string, response?: Response): GitHubError {
-  return new GitHubError(explain(error, permission), false, denied(error) ? permission : '', response);
+function failure(error: ApiError, permission: string): Failed {
+  const message: string = explain(error, permission);
+  if (denied(error)) return { ok: false, failure: { kind: 'refused', message, permission } };
+  return fail(error.type === 'NOT_FOUND' ? 'missing' : 'other', message);
 }
 
+// Null for one without a message.
+function apiError({ type, message, path }: core.Unchecked<ApiError>): ApiError | null {
+  if (typeof message !== 'string') return null;
+  return { message, ...(typeof type === 'string' ? { type } : {}), ...(core.isList(path) ? { path } : {}) };
+}
+
+// GitHub answers a query in the form of its schema, and gql.tada derives `Data` from the same schema. So this is the
+// one answer whose fields are not checked one by one here; those of a repository are, in metadata() and
+// core.normalizeRepo().
+const follows = <Data>(value: JsonValue | Data | undefined): value is Data =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+// When GitHub allows requests again, from the header that says so.
+function limited(message: string, response: Response): Failed {
+  const reset: number = Number(response.headers.get('X-RateLimit-Reset')) * 1000;
+  return { ok: false, failure: { kind: 'limited', by: 'GitHub', message, until: reset || null } };
+}
+
+const invalidMetadata: Failed = fail('invalid', 'GitHub returned invalid repository metadata.');
+const licenseOf = (id: string): string => (id === 'NOASSERTION' ? '' : id);
+
 // The Meta fragment as stored fields. Stars are absent: only refresh writes them, together with your own star.
-function metadata(node: Metadata): Listed {
+function metadata(node: Metadata): Result<Listed> {
   const slug: core.Slug | null = core.parseRepo(node.owner.login + '/' + node.name);
   const githubId: number | null = core.cleanNumber(node.fullDatabaseId);
-  if (!slug || !githubId) throw Error('GitHub returned invalid repository metadata.');
-  const license: string = node.licenseInfo?.spdxId ?? '';
-  return {
+  if (!slug || !githubId) return invalidMetadata;
+  return ok({
     ...slug,
     githubId,
     archived: node.isArchived,
-    visibility: node.visibility.toLowerCase() as core.Visibility,
+    visibility: core.oneOf(core.visibilities, node.visibility.toLowerCase()) ?? '',
     fork: node.isFork,
     template: node.isTemplate,
     mirror: !!node.mirrorUrl,
-    license: license === 'NOASSERTION' ? '' : license,
+    license: licenseOf(node.licenseInfo?.spdxId ?? ''),
     topics: (node.repositoryTopics.nodes ?? []).flatMap((item: TopicNode): string[] => (item ? [item.topic.name] : [])),
     lastPush: node.pushedAt ?? '',
     forks: node.forkCount,
     description: node.description ?? '',
     language: node.primaryLanguage?.name ?? '',
+  });
+}
+
+// The same from GitHub's public REST list. `open_issues_count` also counts PRs, and `watchers_count` is the stars, so
+// neither is used.
+function publicMetadata(repo: PublicRepo): Result<Listed> {
+  const { owner, license }: PublicRepo = repo;
+  const slug: core.Slug | null = core.isObject(owner) ? core.parseRepo(owner.login + '/' + repo.name) : null;
+  const githubId: number | null = core.cleanNumber(repo.id);
+  if (!slug || !githubId) return invalidMetadata;
+  return ok({
+    ...slug,
+    githubId,
+    archived: repo.archived === true,
+    visibility: 'public',
+    fork: repo.fork === true,
+    template: repo.is_template === true,
+    mirror: !!repo.mirror_url,
+    license: licenseOf(core.isObject(license) ? core.textOf(license.spdx_id) : ''),
+    topics: core.textsOf(repo.topics),
+    lastPush: core.textOf(repo.pushed_at),
+    forks: core.cleanNumber(repo.forks_count),
+    description: core.textOf(repo.description),
+    language: core.textOf(repo.language),
+    stars: core.cleanNumber(repo.stargazers_count),
+  });
+}
+
+function severityOf(alert: Alert): string {
+  const [severity = '']: string[] = [alert.security_advisory, alert.security_vulnerability].flatMap(
+    (part: JsonValue | undefined): string | never[] => (core.isObject(part) && core.textOf(part.severity)) || [],
+  );
+  return severity;
+}
+
+// The fields of a workflow run that say how it ended, or null when one is missing.
+function workflowRun(run: core.Unchecked<core.WorkflowRun>): core.WorkflowRun | null {
+  const { workflow_id, event }: core.Unchecked<core.WorkflowRun> = run;
+  if (typeof workflow_id !== 'number' || typeof event !== 'string') return null;
+  return {
+    workflow_id,
+    event,
+    status: core.textOf(run.status) || null,
+    conclusion: core.textOf(run.conclusion) || null,
   };
 }
 
-// One repository of GitHub's public REST list. `open_issues_count` also counts PRs, and `watchers_count` is the stars, so neither is used.
-interface PublicRepo {
-  id: number;
-  name: string;
-  owner: { login: string };
-  archived: boolean;
-  fork: boolean;
-  is_template?: boolean;
-  mirror_url: string | null;
-  pushed_at: string | null;
-  forks_count: number;
-  stargazers_count: number;
-  description: string | null;
-  language: string | null;
-  license: { spdx_id: string | null } | null;
-  topics?: string[];
+// All values, or the first failure.
+function together<Value>(results: readonly Result<Value>[]): Result<Value[]> {
+  const values: Value[] = [];
+  for (const result of results) {
+    if (!result.ok) return result;
+    values.push(result.value);
+  }
+  return ok(values);
 }
-const publicMetadata = (repo: PublicRepo): Listed => ({
-  ...metadata({
-    fullDatabaseId: String(repo.id),
-    name: repo.name,
-    owner: repo.owner,
-    isArchived: repo.archived,
-    visibility: 'PUBLIC',
-    isFork: repo.fork,
-    isTemplate: !!repo.is_template,
-    mirrorUrl: repo.mirror_url,
-    pushedAt: repo.pushed_at,
-    forkCount: repo.forks_count,
-    description: repo.description,
-    primaryLanguage: repo.language ? { name: repo.language } : null,
-    licenseInfo: repo.license && { spdxId: repo.license.spdx_id },
-    repositoryTopics: { nodes: (repo.topics ?? []).map((name: string): TopicNode => ({ topic: { name } })) },
-  }),
-  stars: repo.stargazers_count,
-});
 
-// The owner's repositories. Throws when one is there twice: the list then changed between two pages.
-function owned(repos: Listed[], owner: string): Listed[] {
-  const items: Listed[] = repos.filter((repo: Listed): boolean => repo.owner.toLowerCase() === owner);
+// The owner's repositories. A failure when one is there twice: the list then changed between two pages.
+function owned(repos: Result<Listed[]>, owner: string): Result<Listed[]> {
+  if (!repos.ok) return repos;
+  const items: Listed[] = repos.value.filter((repo: Listed): boolean => repo.owner.toLowerCase() === owner);
   if (
     new Set(items.map((repo: Listed): number => repo.githubId)).size !== items.length ||
     new Set(items.map(core.repoKey)).size !== items.length
   ) {
-    throw Error('The repository list changed during pagination. Retry the sync.');
+    return fail('other', 'The repository list changed during pagination. Retry the sync.');
   }
-  return items;
+  return ok(items);
 }
 
 // Finds the entry of a list that belongs to a saved repository.
@@ -258,9 +296,9 @@ function finder(remote: Listed[]): Finder {
     repo.id.startsWith('demo-') ? undefined : repo.githubId ? byId.get(repo.githubId) : byName.get(core.repoKey(repo));
 }
 
-// Saves a complete list: updates what is there and adds what is new. `before` is what was saved when the list was requested.
-// `verified` has what GitHub said about repositories that are not on the list, with null for "not found"; all others stay as
-// they are. `keep` hears of those that cannot be updated.
+// Saves a complete list: updates what is there and adds what is new. `before` is what was saved when the list was
+// requested. `verified` has what GitHub said about repositories that are not on the list, with null for "not found";
+// all others stay as they are. `keep` hears of those that cannot be updated.
 async function saveList(
   store: Changeable,
   remote: Listed[],
@@ -268,7 +306,7 @@ async function saveList(
   before: core.Repo[],
   verified: Map<string, Listed | null> = new Map(),
   keep: Keep = (_repo: core.Repo, _reason: string): void => {},
-): Promise<SavedList> {
+): Promise<Result<SavedList>> {
   const listed: Finder = finder(remote);
   const summary: ListSummary = { added: 0, refreshed: 0, unavailable: 0, restored: 0 };
   const merge = (previous: core.Repo | null, item: Listed): core.Repo => {
@@ -277,7 +315,7 @@ async function saveList(
     const unknown: Patch = item.stars != null && item.stars !== previous?.stars ? { ownerStarred: null } : {};
     return core.normalizeRepo({ ...previous, ...item, ...unknown, syncOwner: owner, unavailable: false });
   };
-  const saved: core.Repo[] = await store.update((current: readonly core.Repo[]): core.Repo[] => {
+  const saved: Result<core.Repo[]> = await store.update((current: readonly core.Repo[]): core.Repo[] => {
     const next: core.Repo[] = [...current];
     const used: Set<number> = new Set();
     for (const [index, repo] of current.entries()) {
@@ -314,32 +352,45 @@ async function saveList(
       }
     return next;
   });
-  return { saved, summary };
+  return saved.ok ? ok({ saved: saved.value, summary }) : saved;
 }
 
-// Reads every page of a list or throws; a partial list must never become a count.
-async function all<Node>(first: Connection<Node>, next: (after: string) => Promise<Connection<Node>>): Promise<Node[]> {
-  if (first.totalCount > maxItems) throw Error(tooMany);
+// The entries of a page, or null when one of them, or the list itself, is not there.
+function complete<Node>(nodes: readonly (Node | null)[] | null | undefined): Node[] | null {
+  const items: Node[] = (nodes ?? []).filter((node: Node | null): node is Node => node !== null);
+  return items.length === nodes?.length ? items : null;
+}
+
+// Reads every page of a list or fails; a partial list must never become a count.
+type PageReader<Node> = (after: string) => Promise<Result<Connection<Node>>>;
+async function all<Node>(first: Connection<Node>, read: PageReader<Node>): Promise<Result<Node[]>> {
+  if (first.totalCount > maxItems) return fail('other', tooMany);
   const items: Node[] = [];
-  for (let page: Connection<Node> = first; ; page = await next(page.pageInfo.endCursor!)) {
-    if (!page.nodes || page.nodes.includes(null)) throw Error('GitHub returned an incomplete list.');
-    items.push(...(page.nodes as Node[]));
-    if (!page.pageInfo.hasNextPage) return items;
-    if (items.length >= maxItems) throw Error(tooMany);
-    if (!page.nodes.length || !page.pageInfo.endCursor) throw Error('GitHub returned an incomplete list.');
+  let page: Connection<Node> = first;
+  while (true) {
+    const nodes: Node[] | null = complete(page.nodes);
+    if (!nodes) return incomplete;
+    items.push(...nodes);
+    const { hasNextPage, endCursor }: PageInfo = page.pageInfo;
+    if (!hasNextPage) return ok(items);
+    if (items.length >= maxItems) return fail('other', tooMany);
+    if (!nodes.length || !endCursor) return incomplete;
+    const next: Result<Connection<Node>> = await read(endCursor);
+    if (!next.ok) return next;
+    page = next.value;
   }
 }
 
-// Updates the decisions of the `included` repositories and returns how many changed. It runs after all metrics are read,
-// because the star threshold comes from the whole portfolio.
+// Updates the decisions of the `included` repositories and returns how many changed. It runs after all metrics are
+// read, because the star threshold comes from the whole portfolio.
 export async function decide(
   store: Changeable,
   included: (repo: core.Repo) => boolean,
   report: Report,
-): Promise<number> {
+): Promise<Result<number>> {
   report({ step: 'Updating decisions', done: 0, total: 0 });
   let changed: number = 0;
-  await store.update((repos: readonly core.Repo[]): core.Repo[] => {
+  const saved: Result<core.Repo[]> = await store.update((repos: readonly core.Repo[]): core.Repo[] => {
     const context: core.PortfolioContext = core.portfolioContext(repos);
     const now: number = Date.now();
     return repos.map((repo: core.Repo): core.Repo => {
@@ -349,7 +400,7 @@ export async function decide(
       return updated;
     });
   });
-  return changed;
+  return saved.ok ? ok(changed) : saved;
 }
 
 export function createClient(
@@ -362,17 +413,22 @@ export function createClient(
   async function send(
     path: string,
     init: { method?: string; body?: string; headers: Record<string, string> },
-  ): Promise<Response> {
-    if (!path.startsWith('/') || path.startsWith('//')) throw Error('Invalid API path.');
+  ): Promise<Result<Response>> {
+    if (!path.startsWith('/') || path.startsWith('//')) return fail('invalid', 'Invalid API path.');
     if (token) init.headers.Authorization = 'Bearer ' + token;
-    const response: Response = await fetcher(githubOrigin + path, {
-      ...init,
-      credentials: 'omit',
-      cache: 'no-store',
-      redirect: 'error',
-      signal: AbortSignal.timeout(20000),
-    });
-    if (response.ok) return response;
+    const answer: Result<Response> = await attempt(
+      (): Promise<Response> =>
+        fetcher(githubOrigin + path, {
+          ...init,
+          credentials: 'omit',
+          cache: 'no-store',
+          redirect: 'error',
+          signal: AbortSignal.timeout(20000),
+        }),
+    );
+    if (!answer.ok || answer.value.ok) return answer;
+    const response: Response = answer.value;
+    const { status }: Response = response;
     const messages: Record<number, string> = {
       401: 'The GitHub token is invalid.',
       403: 'GitHub permissions or rate limits blocked the request.',
@@ -382,159 +438,170 @@ export function createClient(
       504: 'GitHub could not finish the request in time.',
     };
     // GitHub's own text tells a missing permission from a disabled feature.
-    const detail: string | undefined =
-      response.status === 403 ? (await response.json().catch((): null => null))?.message : '';
-    throw new GitHubError(
-      detail || messages[response.status] || 'GitHub API: HTTP ' + response.status,
-      response.status === 429 || paused(response),
-      '',
-      response,
-    );
+    const detail: string = status === 403 ? core.textOf((await body(response)).message) : '';
+    const message: string = detail || messages[status] || 'GitHub API: HTTP ' + status;
+    if (status === 429 || paused(response)) return limited(message, response);
+    return fail(status === 404 ? 'missing' : 'other', message);
   }
 
   const paused = (response: Response): boolean =>
     response.headers.has('Retry-After') || response.headers.get('X-RateLimit-Remaining') === '0';
 
-  // GraphQL answers most failures with HTTP 200 and an `errors` list next to partial data; the caller decides what each error affects.
+  // The object that an answer holds. One that is no JSON, or anything but an object, says nothing.
+  async function body(response: Response): Promise<JsonObject> {
+    const data: Result<JsonValue> = await attempt((): Promise<JsonValue> => response.json());
+    return data.ok && core.isObject(data.value) ? data.value : {};
+  }
+
+  // GraphQL answers most failures with HTTP 200 and an `errors` list next to partial data; the caller decides what each
+  // error affects.
   async function graphql<Data, Variables>(
     document: TadaDocumentNode<Data, Variables>,
     variables: Variables,
-  ): Promise<Answer<Data>> {
-    const response: Response = await send('/graphql', {
+  ): Promise<Result<Answer<Data>>> {
+    const answer: Result<Response> = await send('/graphql', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ query: document, variables }),
     });
-    const body: { data?: Data | null; errors?: ApiError[]; message?: string } | null = await response
-      .json()
-      .catch((): null => null);
-    const errors: ApiError[] = Array.isArray(body?.errors) ? body.errors : [];
+    if (!answer.ok) return answer;
+    const { data: given, errors: failed, message }: JsonObject = await body(answer.value);
+    const data: Data | null = follows<Data>(given) ? given : null;
+    const errors: ApiError[] | null = complete(core.objectsOf(failed ?? [])?.map(apiError));
     if (
-      errors.some((error: ApiError): boolean => error.type === 'RATE_LIMITED' || error.type === 'RATE_LIMIT') ||
-      /rate limit/i.test(body?.message ?? '') ||
-      (!body?.data && paused(response))
+      errors?.some((error: ApiError): boolean => error.type === 'RATE_LIMITED' || error.type === 'RATE_LIMIT') ||
+      /rate limit/i.test(core.textOf(message)) ||
+      (!data && paused(answer.value))
     )
-      throw new GitHubError(rateLimitMessage, true);
-    if (!body?.data && !errors.length) throw new GitHubError('GitHub returned an unexpected response.');
-    return { data: body?.data ?? null, errors };
+      return limited(rateLimitMessage, answer.value);
+    return errors && (data || errors.length) ? ok({ data, errors }) : unexpected;
   }
 
   // Only for the two optional checks that GraphQL answers wrongly. `permission` is named when GitHub refuses the token.
-  async function rest(path: string, permission: string): Promise<Response> {
-    try {
-      return await send(path, {
-        headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
-      });
-    } catch (error) {
-      if (error instanceof GitHubError && !error.rateLimited)
-        throw failure({ type: 'FORBIDDEN', message: error.message }, permission, error.response);
-      throw error;
-    }
+  async function rest(path: string, permission: string): Promise<Result<Response>> {
+    const answer: Result<Response> = await send(path, {
+      headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
+    });
+    return answer.ok || answer.failure.kind !== 'other'
+      ? answer
+      : failure({ type: 'FORBIDDEN', message: answer.failure.message }, permission);
   }
 
   // Follows the Link header, which carries the address of the next page.
-  async function pages<Item>(path: string, permission: string, most: number): Promise<Item[]> {
-    const items: Item[] = [];
+  async function pages(first: string, permission: string, most: number): Promise<Result<JsonObject[]>> {
+    const items: JsonObject[] = [];
+    let path: string = first;
     for (let page: number = 0; page < most; page++) {
-      const response: Response = await rest(path, permission);
-      const data: unknown = await response.json();
-      if (!Array.isArray(data)) throw Error('GitHub returned an unexpected response.');
-      items.push(...data);
+      const answer: Result<Response> = await rest(path, permission);
+      if (!answer.ok) return answer;
+      const response: Response = answer.value;
+      const data: Result<JsonValue> = await attempt((): Promise<JsonValue> => response.json());
+      const found: readonly JsonObject[] | null = data.ok ? core.objectsOf(data.value) : null;
+      if (!found) return unexpected;
+      items.push(...found);
       const next: string | undefined = /<([^>]+)>;\s*rel="next"/.exec(response.headers.get('Link') ?? '')?.[1];
-      if (!next) return items;
-      const url: URL = new URL(next);
-      if (url.origin !== githubOrigin) throw Error('GitHub returned an unexpected address for the next page.');
-      path = url.pathname + url.search;
+      if (!next) return ok(items);
+      if (!next.startsWith(githubOrigin + '/'))
+        return fail('invalid', 'GitHub returned an unexpected address for the next page.');
+      path = next.slice(githubOrigin.length);
     }
-    throw Error(tooMany);
+    return fail('other', tooMany);
   }
 
-  // Without permission, GraphQL reports zero alerts instead of an error, which would read as "resolved". REST answers 403.
-  // This endpoint rejects a page number.
-  const openAlerts = (base: string): Promise<Alert[]> =>
-    pages<Alert>(base + '/dependabot/alerts?state=open&per_page=100', 'Dependabot alerts', maxPages);
+  // Without permission, GraphQL reports zero alerts instead of an error, which would read as "resolved". REST answers
+  // 403. This endpoint rejects a page number.
+  const openAlerts = (base: string): Promise<Result<Alert[]>> =>
+    pages(base + '/dependabot/alerts?state=open&per_page=100', 'Dependabot alerts', maxPages);
 
-  // Works without a token, but GitHub then allows few requests an hour. Its own message for that contains the user's IP address.
-  async function listPublic(name: string): Promise<Listed[]> {
-    try {
-      return owned(
-        (
-          await pages<PublicRepo>(
-            '/users/' + encodeURIComponent(name) + '/repos?type=owner&per_page=100',
-            'Metadata',
-            60,
-          )
-        ).map(publicMetadata),
-        name.toLowerCase(),
-      );
-    } catch (error) {
-      if (!(error instanceof GitHubError)) throw error;
-      if (error.response?.status === 404) throw Error('GitHub has no user or organization named ' + name + '.');
-      if (!error.rateLimited) throw error;
-      const reset: number = Number(error.response?.headers.get('X-RateLimit-Reset')) * 1000;
-      throw Error(
-        'GitHub’s limit for requests without a token is used up. ' +
-          (reset
-            ? 'Try again after ' + new Date(reset).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
-            : 'Try again later') +
-          ', or connect a token.',
-      );
-    }
+  // Works without a token, but GitHub then allows few requests an hour. Its own message for that contains the user's IP
+  // address.
+  async function listPublic(name: string): Promise<Result<Listed[]>> {
+    const list: Result<PublicRepo[]> = await pages(
+      '/users/' + encodeURIComponent(name) + '/repos?type=owner&per_page=100',
+      'Metadata',
+      60,
+    );
+    if (list.ok) return owned(together(list.value.map(publicMetadata)), name.toLowerCase());
+    if (list.failure.kind === 'missing')
+      return fail('missing', 'GitHub has no user or organization named ' + name + '.');
+    if (list.failure.kind !== 'limited') return list;
+    const { until }: { until: number | null } = list.failure;
+    const message: string =
+      'GitHub’s limit for requests without a token is used up. ' +
+      (until
+        ? 'Try again after ' + new Date(until).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
+        : 'Try again later') +
+      ', or connect a token.';
+    return { ok: false, failure: { ...list.failure, message } };
   }
 
-  async function verify(): Promise<string> {
-    const { data, errors }: Answer<queries.Viewer> = await graphql(queries.viewer, {});
-    if (!data?.viewer.login) throw Error(errors[0]?.message || 'The GitHub user could not be verified.');
-    return data.viewer.login;
+  async function verify(): Promise<Result<string>> {
+    const answer: Result<Answer<queries.Viewer>> = await graphql(queries.viewer, {});
+    if (!answer.ok) return answer;
+    const { data, errors }: Answer<queries.Viewer> = answer.value;
+    return data?.viewer.login
+      ? ok(data.viewer.login)
+      : fail('other', errors[0]?.message || 'The GitHub user could not be verified.');
   }
 
-  const ownedPage = (after: string | null): Promise<Answer<queries.Owned>> => graphql(queries.owned, { after });
-
-  async function listOwned(account: string): Promise<Listed[]> {
-    if (!token || !account) throw Error('Connect a GitHub token before importing repositories.');
+  async function listOwned(account: string): Promise<Result<Listed[]>> {
+    if (!token || !account) return fail('disconnected', 'Connect a GitHub token before importing repositories.');
+    const invalid: Failed = fail('invalid', 'GitHub returned an invalid repository list.');
     const items: Listed[] = [];
     let after: string | null = null;
     for (let page: number = 0; page < 200; page++) {
-      const { data, errors }: Answer<queries.Owned> = await ownedPage(after);
+      const answer: Result<Answer<queries.Owned>> = await graphql(queries.owned, { after });
+      if (!answer.ok) return answer;
+      const { data, errors }: Answer<queries.Owned> = answer.value;
       // A partial list would mark the rest of the portfolio as missing.
-      if (errors[0]) throw failure(errors[0], 'Metadata');
+      if (errors[0]) return failure(errors[0], 'Metadata');
       const list: queries.Owned['viewer']['repositories'] | undefined = data?.viewer.repositories;
-      if (!list?.nodes) throw Error('GitHub returned an invalid repository list.');
-      for (const node of list.nodes) {
-        if (!node) throw Error('GitHub returned an invalid repository list.');
-        items.push(metadata(node));
-      }
-      if (!list.pageInfo.hasNextPage) return owned(items, account.toLowerCase());
+      const nodes: Metadata[] | null = complete(list?.nodes);
+      if (!list || !nodes) return invalid;
+      const read: Result<Listed[]> = together(nodes.map(metadata));
+      if (!read.ok) return read;
+      items.push(...read.value);
+      if (!list.pageInfo.hasNextPage) return owned(ok(items), account.toLowerCase());
       after = list.pageInfo.endCursor;
-      if (!after) throw Error('GitHub returned an invalid repository list.');
+      if (!after) return invalid;
     }
-    throw Error('The repository list exceeded the pagination limit. No changes were made.');
+    return fail('other', 'The repository list exceeded the pagination limit. No changes were made.');
   }
 
-  // null only when GitHub says the repository is missing. Anything else unexpected throws, so the entry is kept.
-  async function lookup(repo: core.Slug): Promise<Listed | null> {
-    const { data, errors }: Answer<queries.Lookup> = await graphql(queries.lookup, {
+  // null only when GitHub says the repository is missing. Anything else unexpected is a failure, so the entry is kept.
+  async function lookup(repo: core.Slug): Promise<Result<Listed | null>> {
+    const answer: Result<Answer<queries.Lookup>> = await graphql(queries.lookup, {
       owner: repo.owner,
       name: repo.name,
     });
+    if (!answer.ok) return answer;
+    const { data, errors }: Answer<queries.Lookup> = answer.value;
     const error: ApiError | undefined = errors.find((item: ApiError): boolean => item.type !== 'NOT_FOUND');
-    if (error) throw failure(error, 'Metadata');
+    if (error) return failure(error, 'Metadata');
     if (data?.repository) return metadata(data.repository);
-    if (!errors.length) throw Error('GitHub returned an unexpected response.');
-    return null;
+    return errors.length ? ok(null) : unexpected;
   }
 
-  // Brings the portfolio in line with the connected account in four steps, each saved on its own: a sync that stops keeps what
-  // it has saved so far. The page stays usable meanwhile, so every step starts from what is saved at that moment.
-  async function syncOwned(store: Readable, account: string, options: RefreshOptions = {}): Promise<SyncResult> {
+  // Brings the portfolio in line with the connected account in four steps, each saved on its own: a sync that stops
+  // keeps what it has saved so far. The page stays usable meanwhile, so every step starts from what is saved at that
+  // moment.
+  async function syncOwned(
+    store: Readable,
+    account: string,
+    options: RefreshOptions = {},
+  ): Promise<Result<SyncResult>> {
     const owner: string = account.toLowerCase();
     const warnings: string[] = [];
 
-    // 1. Read the complete list. An error ends the sync here, with nothing changed.
+    // 1. Read the complete list. A failure ends the sync here, with nothing changed.
     report({ step: 'Reading the list of repositories', done: 0, total: 0 });
-    const remote: Listed[] = await listOwned(account);
+    const list: Result<Listed[]> = await listOwned(account);
+    if (!list.ok) return list;
+    const remote: Listed[] = list.value;
     const listed: Finder = finder(remote);
-    const before: core.Repo[] = await store.all();
+    const known: Result<core.Repo[]> = await store.all();
+    if (!known.ok) return known;
+    const before: core.Repo[] = known.value;
     // Verify missing entries individually. NOT_FOUND can also mean lost access, so retain their data for recovery.
     // An entry that is already unavailable is not asked for again: it comes back through the list.
     const absent: core.Repo[] = before.filter(
@@ -556,11 +623,11 @@ export function createClient(
     if (total) checked();
     async function checkMissing(): Promise<void> {
       for (let repo: core.Repo | undefined = absent.shift(); repo; repo = absent.shift()) {
-        try {
-          const current: Listed | null = await lookup(repo);
+        const answer: Result<Listed | null> = await lookup(repo);
+        if (!answer.ok) keep(repo, answer.failure.message);
+        else {
+          const current: Listed | null = answer.value;
           verified.set(repo.id, current && (!repo.githubId || current.githubId === repo.githubId) ? current : null);
-        } catch (error) {
-          keep(repo, (error as Error).message || 'Verification failed.');
         }
         checked();
       }
@@ -568,7 +635,9 @@ export function createClient(
     await Promise.all(Array.from({ length: 6 }, checkMissing));
 
     // 2. Save the list.
-    const { saved, summary: listSummary }: SavedList = await saveList(store, remote, owner, before, verified, keep);
+    const merged: Result<SavedList> = await saveList(store, remote, owner, before, verified, keep);
+    if (!merged.ok) return merged;
+    const { saved, summary: listSummary }: SavedList = merged.value;
     const included = (repo: core.Repo): boolean =>
       repo.syncOwner === owner && !repo.unavailable && !unverified.has(repo.id);
 
@@ -586,86 +655,107 @@ export function createClient(
           (Date.parse(a.metricsAttemptedAt) || 0) - (Date.parse(b.metricsAttemptedAt) || 0),
       )
       .slice(0, core.limits.metricsPerSync);
-    const metrics: BatchResult = await refreshMany(store, candidates, options);
+    const metrics: Result<BatchResult> = await refreshMany(store, candidates, options);
+    if (!metrics.ok) return metrics;
 
     // 4. Decide.
-    const decisionsChanged: number = await decide(store, included, report);
-    const { asked, failed, reason }: BatchResult = metrics;
-    return {
-      summary: { ...listSummary, metricsUpdated: metrics.updated, decisionsChanged },
+    const decided: Result<number> = await decide(store, included, report);
+    if (!decided.ok) return decided;
+    const { updated, asked, failed, reason }: BatchResult = metrics.value;
+    return ok({
+      summary: { ...listSummary, metricsUpdated: updated, decisionsChanged: decided.value },
       warnings,
       metrics: { asked, failed, reason },
-    };
+    });
   }
 
-  // Adds the public repositories of a user or organization. Private ones are never on this list, so a saved repository that is
-  // missing from it stays as it is. The time of the last metrics stays, too: a later sync with a token starts with these.
-  async function importPublic(store: Readable, username: string): Promise<ImportResult> {
+  // Adds the public repositories of a user or organization. Private ones are never on this list, so a saved repository
+  // that is missing from it stays as it is. The time of the last metrics stays, too: a later sync with a token starts
+  // with these.
+  async function importPublic(store: Readable, username: string): Promise<Result<ImportResult>> {
     const name: string | null = core.parseUser(username);
-    if (!name) throw Error('Enter a GitHub username, such as octocat.');
+    if (!name) return fail('invalid', 'Enter a GitHub username, such as octocat.');
     const owner: string = name.toLowerCase();
     report({ step: 'Reading the list of repositories', done: 0, total: 0 });
-    const before: core.Repo[] = await store.all();
-    const remote: Listed[] = await listPublic(name);
-    const { saved, summary }: SavedList = await saveList(store, remote, owner, before);
+    const before: Result<core.Repo[]> = await store.all();
+    if (!before.ok) return before;
+    const list: Result<Listed[]> = await listPublic(name);
+    if (!list.ok) return list;
+    const merged: Result<SavedList> = await saveList(store, list.value, owner, before.value);
+    if (!merged.ok) return merged;
     // Those most likely to have a package first, because a limit can stop this.
     const later = (repo: core.Repo): number => Number(repo.fork) + 2 * Number(repo.archived);
-    const repos: core.Repo[] = saved
-      .filter(finder(remote))
+    const repos: core.Repo[] = merged.value.saved
+      .filter(finder(list.value))
       .sort((a: core.Repo, b: core.Repo): number => later(a) - later(b));
-    const packages: PackageSearch = await findPackages(store, repos);
-    const decisionsChanged: number = await decide(
+    const packages: Result<PackageSearch> = await findPackages(store, repos);
+    if (!packages.ok) return packages;
+    const decided: Result<number> = await decide(
       store,
       (repo: core.Repo): boolean => repo.syncOwner === owner && !repo.unavailable,
       report,
     );
-    return { ...summary, ...packages, decisionsChanged };
+    return decided.ok ? ok({ ...merged.value.summary, ...packages.value, decisionsChanged: decided.value }) : decided;
   }
 
-  // Reads the packages of public repositories without a token: looks for one where none is known, and updates the numbers where
-  // one is. A limit stops the search. Everything found is saved, and `unchecked` counts what was not read.
-  async function findPackages(store: Changeable, repos: readonly core.Repo[]): Promise<PackageSearch> {
+  // Reads the packages of public repositories without a token: looks for one where none is known, and updates the
+  // numbers where one is. A limit stops the search. Everything found is saved, and `unchecked` counts what was not
+  // read.
+  async function findPackages(store: Changeable, repos: readonly core.Repo[]): Promise<Result<PackageSearch>> {
     const registries: Registries = createRegistries(fetcher, missing);
     const result: PackageSearch = { packages: 0, unchecked: repos.length, limited: false };
-    const read = async (repo: core.Repo): Promise<PackageMetrics | null> =>
-      repo.registry === 'none'
-        ? await registries.detect(repo, ...(await registries.manifests(repo)), (): void => {})
-        : repo.packageName
-          ? await registries.known(repo.registry, repo.packageName, (): void => {})
-          : null;
-    await each('Looking for packages', repos, async (repo: core.Repo): Promise<boolean> => {
-      const found: PackageMetrics | null | undefined = await read(repo).catch((error: unknown): undefined => {
-        if (error instanceof HttpError && error.status === 429) result.limited = true;
-        return undefined;
-      });
-      if (found !== undefined) result.unchecked--;
-      if (found) {
-        await store.update((current: readonly core.Repo[]): core.Repo[] => core.applyMetrics(current, repo, found));
+    const read = async (repo: core.Repo): Promise<Result<PackageMetrics | DetectedPackage | null>> => {
+      if (repo.registry !== 'none')
+        return repo.packageName ? await registries.known(repo.registry, repo.packageName, (): void => {}) : ok(null);
+      const files: Result<Manifests> = await registries.manifests(repo);
+      return files.ok ? await registries.detect(repo, files.value, (): void => {}) : files;
+    };
+    const searched: Result<void> = await each(
+      'Looking for packages',
+      repos,
+      async (repo: core.Repo): Promise<Result<boolean>> => {
+        const answer: Result<PackageMetrics | DetectedPackage | null> = await read(repo);
+        if (!answer.ok) {
+          if (answer.failure.kind === 'limited') result.limited = true;
+          return ok(!result.limited);
+        }
+        result.unchecked--;
+        const found: PackageMetrics | DetectedPackage | null = answer.value;
+        if (!found) return ok(!result.limited);
+        const saved: Result<core.Repo[]> = await store.update((current: readonly core.Repo[]): core.Repo[] =>
+          core.applyMetrics(current, repo, found),
+        );
+        if (!saved.ok) return saved;
         if (repo.registry === 'none') result.packages++;
-      }
-      return !result.limited;
-    });
-    return result;
+        return ok(!result.limited);
+      },
+    );
+    return searched.ok ? ok(result) : searched;
   }
 
-  // Runs three at a time and reports the count, until all are done or `run` answers false.
+  // Runs three at a time and reports the count, until all are done or `run` answers false. A failure of `run` ends all
+  // of it.
   async function each(
     step: string,
     repos: readonly core.Repo[],
-    run: (repo: core.Repo) => Promise<boolean>,
-  ): Promise<void> {
+    run: (repo: core.Repo) => Promise<Result<boolean>>,
+  ): Promise<Result<void>> {
     const queue: core.Repo[] = [...repos];
     let done: number = 0;
     let going: boolean = true;
     const count = (): void => report({ step, done: done++, total: repos.length });
     if (repos.length) count();
-    async function work(): Promise<void> {
+    async function work(): Promise<Result<void>> {
       for (let repo: core.Repo | undefined = queue.shift(); repo && going; repo = queue.shift()) {
-        if (!(await run(repo))) going = false;
+        const more: Result<boolean> = await run(repo);
+        if (!more.ok || !more.value) going = false;
+        if (!more.ok) return more;
         count();
       }
+      return ok(undefined);
     }
-    await Promise.all([work(), work(), work()]);
+    const ends: Result<void>[] = await Promise.all([work(), work(), work()]);
+    return ends.find((end: Result<void>): boolean => !end.ok) ?? ok(undefined);
   }
 
   // Reads metrics and saves each result as it arrives. A rate limit stops the rest.
@@ -673,37 +763,46 @@ export function createClient(
     store: Changeable,
     repos: readonly core.Repo[],
     options: RefreshOptions,
-  ): Promise<BatchResult> {
+  ): Promise<Result<BatchResult>> {
     const result: BatchCounts = { updated: 0, warned: 0, rateLimited: false };
     const asked: string[] = repos.map((repo: core.Repo): string => repo.id);
     const failed: Set<string> = new Set(asked); // Until it was read, so that what a rate limit leaves out counts, too.
     const lacking: Set<string> = new Set();
     let warning: string = '';
-    await each('Reading metrics', repos, async (repo: core.Repo): Promise<boolean> => {
-      const { patch, warnings, permissions, rateLimited }: Refreshed = await refresh(repo, options);
-      await store.update((current: readonly core.Repo[]): core.Repo[] =>
-        core.applyMetrics(current, repo, { ...patch, metricsAttemptedAt: new Date().toISOString() }),
-      );
-      if (Object.keys(patch).length) result.updated++;
-      if (warnings.length) {
-        result.warned++;
-        warning ||= warnings[0]!;
-      } else failed.delete(repo.id);
-      for (const permission of permissions) lacking.add(permission);
-      if (rateLimited) result.rateLimited = true;
-      return !result.rateLimited;
-    });
+    const read: Result<void> = await each(
+      'Reading metrics',
+      repos,
+      async (repo: core.Repo): Promise<Result<boolean>> => {
+        const answer: Result<Refreshed> = await refresh(repo, options);
+        if (!answer.ok) return answer;
+        const { patch, warnings, permissions, rateLimited }: Refreshed = answer.value;
+        const saved: Result<core.Repo[]> = await store.update((current: readonly core.Repo[]): core.Repo[] =>
+          core.applyMetrics(current, repo, { ...patch, metricsAttemptedAt: new Date().toISOString() }),
+        );
+        if (!saved.ok) return saved;
+        if (Object.keys(patch).length) result.updated++;
+        const [first]: readonly string[] = warnings;
+        if (first) {
+          result.warned++;
+          warning ||= first;
+        } else failed.delete(repo.id);
+        for (const permission of permissions) lacking.add(permission);
+        if (rateLimited) result.rateLimited = true;
+        return ok(!result.rateLimited);
+      },
+    );
+    if (!read.ok) return read;
     const reasons: string[] = [
       lacking.size ? 'The token is missing read permission for: ' + [...lacking].sort().join(', ') + '.' : '',
       result.rateLimited ? 'GitHub’s rate limit stopped the refresh.' : '',
     ].filter(Boolean);
-    return { ...result, asked, failed: [...failed], reason: reasons.join(' ') || warning };
+    return ok({ ...result, asked, failed: [...failed], reason: reasons.join(' ') || warning });
   }
 
-  async function refresh(repo: Refreshable, options: RefreshOptions = {}): Promise<Refreshed> {
+  async function refresh(repo: Refreshable, options: RefreshOptions = {}): Promise<Result<Refreshed>> {
     const slug: core.Slug | null = core.parseRepo(repo.owner + '/' + repo.name);
-    if (!slug) throw Error('Invalid GitHub identifier.');
-    if (!token) throw Error('Connect a GitHub token to read metrics.');
+    if (!slug) return fail('invalid', 'Invalid GitHub identifier.');
+    if (!token) return fail('disconnected', 'Connect a GitHub token to read metrics.');
     const base: string = '/repos/' + encodeURIComponent(slug.owner) + '/' + encodeURIComponent(slug.name);
     const patch: Patch = {};
     const warnings: string[] = [];
@@ -712,107 +811,125 @@ export function createClient(
     };
     const permissions: Set<string> = new Set();
     let rateLimited: boolean = false;
-    // `run` returns all fields of one group. When it throws, none are written and the previous values stay.
-    const attempt = async (label: string, run: () => Patch | Promise<Patch>): Promise<void> => {
-      try {
-        Object.assign(patch, await run());
-      } catch (error) {
-        if (error instanceof GitHubError && error.rateLimited) rateLimited = true;
-        if (error instanceof GitHubError && error.permission) permissions.add(error.permission);
-        warn(label + ': ' + ((error as Error).message || 'Request failed.'));
-      }
+    const refreshed = (): Result<Refreshed> => ok({ patch, warnings, permissions: [...permissions], rateLimited });
+    const note = (label: string, { failure }: Failed): void => {
+      if (failure.kind === 'limited' && failure.by === 'GitHub') rateLimited = true;
+      if (failure.kind === 'refused') permissions.add(failure.permission);
+      warn(label + ': ' + failure.message);
+    };
+    // `run` returns all fields of one group. When it fails, none are written and the previous values stay. That
+    // includes an error, which an answer from GraphQL could cause that is not in the form of its schema.
+    const collect = async (label: string, run: () => Result<Patch> | Promise<Result<Patch>>): Promise<void> => {
+      const fields: Result<Patch> = await guard(run);
+      if (fields.ok) Object.assign(patch, fields.value);
+      else note(label, fields);
     };
     const registries: Registries = createRegistries(fetcher, missing, options.again);
     const registryName: core.Registry = repo.registry ?? 'none';
-    let data: queries.Metrics | null = null;
-    let errors: ApiError[] = [];
-    await attempt('GitHub', async (): Promise<Patch> => {
-      ({ data, errors } = await graphql(queries.metrics, { ...slug, detect: registryName === 'none' }));
-      const failed: ApiError | undefined = errors.find(
-        (error: ApiError): boolean => !data || (error.type === 'NOT_FOUND' && error.path?.[0] === 'meta'),
-      );
-      if (failed) {
-        data = null;
-        throw failure(failed, 'Metadata');
-      }
-      // GraphQL follows renames, so a reused name can lead to a different repository than the stored one.
-      if (repo.githubId && data?.meta && core.cleanNumber(data.meta.fullDatabaseId) !== repo.githubId) {
-        data = null;
-        throw Error('this name now belongs to a different repository. The previous metrics were kept.');
-      }
-      return {};
+    const answer: Result<Answer<queries.Metrics>> = await graphql(queries.metrics, {
+      ...slug,
+      detect: registryName === 'none',
     });
-    if (!data) return { patch, warnings, permissions: [...permissions], rateLimited };
-    const metrics: queries.Metrics = data;
+    if (!answer.ok) {
+      note('GitHub', answer);
+      return refreshed();
+    }
+    const { data: metrics, errors }: Answer<queries.Metrics> = answer.value;
+    const failed: ApiError | undefined = errors.find(
+      (error: ApiError): boolean => !metrics || (error.type === 'NOT_FOUND' && error.path?.[0] === 'meta'),
+    );
+    // GraphQL follows renames, so a reused name can lead to a different repository than the stored one.
+    const reused: boolean =
+      !!repo.githubId && !!metrics?.meta && core.cleanNumber(metrics.meta.fullDatabaseId) !== repo.githubId;
+    if (!metrics || failed || reused) {
+      note(
+        'GitHub',
+        failed
+          ? failure(failed, 'Metadata')
+          : fail('other', 'this name now belongs to a different repository. The previous metrics were kept.'),
+      );
+      return refreshed();
+    }
     // Each alias of the query needs one permission. An error inside it, or one without a path, fails that group only.
-    const group = <Key extends keyof queries.Metrics>(key: Key, permission: string): queries.Group<Key> => {
+    const group = <Key extends keyof queries.Metrics>(key: Key, permission: string): Result<queries.Group<Key>> => {
       const error: ApiError | undefined = errors.find((item: ApiError): boolean => !item.path || item.path[0] === key);
-      if (error) throw failure(error, permission);
+      if (error) return failure(error, permission);
       const value: queries.Metrics[Key] = metrics[key];
-      if (!value) throw Error('GitHub returned an unexpected response.');
-      return value;
+      return value ? ok(value) : unexpected;
     };
     const page =
-      <Node>(document: PageQuery<Node>, permission: string): ((after: string) => Promise<Connection<Node>>) =>
-      async (after: string): Promise<Connection<Node>> => {
-        const result: Answer<{ repository: { page: Connection<Node> } | null }> = await graphql(document, {
+      <Node>(document: PageQuery<Node>, permission: string): PageReader<Node> =>
+      async (after: string): Promise<Result<Connection<Node>>> => {
+        const read: Result<Answer<{ repository: { page: Connection<Node> } | null }>> = await graphql(document, {
           ...slug,
           after,
         });
-        if (result.errors[0]) throw failure(result.errors[0], permission);
-        if (!result.data?.repository) throw Error('GitHub returned an unexpected response.');
-        return result.data.repository.page;
+        if (!read.ok) return read;
+        const { data, errors: failed }: Answer<{ repository: { page: Connection<Node> } | null }> = read.value;
+        if (failed[0]) return failure(failed[0], permission);
+        return data?.repository ? ok(data.repository.page) : unexpected;
       };
-    await attempt('Repository', (): Patch => {
-      const node: queries.Group<'meta'> = group('meta', 'Metadata');
-      const { owner, name, githubId, ...fields }: Listed = metadata(node);
-      return {
+    await collect('Repository', (): Result<Patch> => {
+      const node: Result<queries.Group<'meta'>> = group('meta', 'Metadata');
+      if (!node.ok) return node;
+      const read: Result<Listed> = metadata(node.value);
+      if (!read.ok) return read;
+      const { owner, name, githubId, ...fields }: Listed = read.value;
+      return ok({
         ...fields,
-        watchers: node.watchers.totalCount,
-        forkParent: node.parent?.nameWithOwner ?? '',
-        stars: node.stargazerCount,
-        ownerStarred: node.viewerHasStarred,
-      };
+        watchers: node.value.watchers.totalCount,
+        forkParent: node.value.parent?.nameWithOwner ?? '',
+        stars: node.value.stargazerCount,
+        ownerStarred: node.value.viewerHasStarred,
+      });
     });
     // Before the parallel part, because the CI request needs the default branch.
-    await attempt('Activity', (): Patch => {
-      const { isEmpty, defaultBranchRef }: queries.Group<'commits'> = group('commits', 'Contents');
-      if (!defaultBranchRef) {
-        if (!isEmpty) throw Error('the default branch could not be read.');
-        return core.commitDates([]);
-      }
-      const commits: (core.Commit | null)[] | null =
-        defaultBranchRef.target && 'history' in defaultBranchRef.target ? defaultBranchRef.target.history.nodes : null;
-      if (!commits || commits.includes(null)) throw Error('GitHub returned an incomplete list.');
-      return { defaultBranch: defaultBranchRef.name, ...core.commitDates(commits as core.Commit[]) };
+    await collect('Activity', (): Result<Patch> => {
+      const read: Result<queries.Group<'commits'>> = group('commits', 'Contents');
+      if (!read.ok) return read;
+      const { isEmpty, defaultBranchRef }: queries.Group<'commits'> = read.value;
+      if (!defaultBranchRef)
+        return isEmpty ? ok(core.commitDates([])) : fail('other', 'the default branch could not be read.');
+      const { name, target }: NonNullable<queries.Group<'commits'>['defaultBranchRef']> = defaultBranchRef;
+      const commits: core.Commit[] | null = complete(target && 'history' in target ? target.history.nodes : null);
+      return commits ? ok({ defaultBranch: name, ...core.commitDates(commits) }) : incomplete;
     });
     const branch: string = patch.defaultBranch || repo.defaultBranch || '';
     const tasks: Promise<void>[] = [
-      attempt('External issues', async (): Promise<Patch> => {
-        const items: core.WorkItem[] = await all(group('issues', 'Issues').issues, page(queries.issuesPage, 'Issues'));
-        const { internal, external, automated }: core.WorkCounts = core.countWork(items);
-        return { internalIssues: internal, openIssues: external, botIssues: automated };
+      collect('External issues', async (): Promise<Result<Patch>> => {
+        const first: Result<queries.Group<'issues'>> = group('issues', 'Issues');
+        if (!first.ok) return first;
+        const items: Result<core.WorkItem[]> = await all(first.value.issues, page(queries.issuesPage, 'Issues'));
+        if (!items.ok) return items;
+        const { internal, external, automated }: core.WorkCounts = core.countWork(items.value);
+        return ok({ internalIssues: internal, openIssues: external, botIssues: automated });
       }),
-      attempt('External PRs', async (): Promise<Patch> => {
-        const items: core.WorkItem[] = await all(
-          group('pulls', 'Pull requests').pullRequests,
+      collect('External PRs', async (): Promise<Result<Patch>> => {
+        const first: Result<queries.Group<'pulls'>> = group('pulls', 'Pull requests');
+        if (!first.ok) return first;
+        const items: Result<core.WorkItem[]> = await all(
+          first.value.pullRequests,
           page(queries.pullsPage, 'Pull requests'),
         );
-        const { internal, external, automated }: core.WorkCounts = core.countWork(items);
-        return { internalPrs: internal, openPrs: external, botPrs: automated };
+        if (!items.ok) return items;
+        const { internal, external, automated }: core.WorkCounts = core.countWork(items.value);
+        return ok({ internalPrs: internal, openPrs: external, botPrs: automated });
       }),
-      attempt('Releases', async (): Promise<Patch> => {
-        const { latestRelease, releases }: queries.Group<'releases'> = group('releases', 'Contents');
-        const items: ReleaseNode[] = await all(releases, page(queries.releasesPage, 'Contents'));
+      collect('Releases', async (): Promise<Result<Patch>> => {
+        const first: Result<queries.Group<'releases'>> = group('releases', 'Contents');
+        if (!first.ok) return first;
+        const { latestRelease, releases }: queries.Group<'releases'> = first.value;
+        const items: Result<ReleaseNode[]> = await all(releases, page(queries.releasesPage, 'Contents'));
+        if (!items.ok) return items;
         if (
-          items.some(
+          items.value.some(
             (item: ReleaseNode): boolean => item.releaseAssets.totalCount > (item.releaseAssets.nodes?.length ?? 0),
           )
         )
-          throw Error('a release has more than 100 assets, so its downloads cannot be counted.');
-        return {
-          releaseDownloads: core.releaseDownloads(items),
-          releases: items.map(
+          return fail('other', 'a release has more than 100 assets, so its downloads cannot be counted.');
+        return ok({
+          releaseDownloads: core.releaseDownloads(items.value),
+          releases: items.value.map(
             (item: ReleaseNode): core.Release => ({
               tag: item.tagName,
               date: item.publishedAt ?? '',
@@ -823,93 +940,105 @@ export function createClient(
           lastRelease: latestRelease?.tagName ?? '',
           lastReleaseDate: latestRelease?.publishedAt ?? '',
           commitsSinceRelease: latestRelease?.tag?.compare?.aheadBy ?? null,
-        };
+        });
       }),
     ];
     if (options.ci) {
       tasks.push(
-        attempt('CI', async (): Promise<Patch> => {
-          if (!branch) throw Error('The default branch is unknown.');
+        collect('CI', async (): Promise<Result<Patch>> => {
+          if (!branch) return fail('other', 'The default branch is unknown.');
           // GraphQL's status rollup covers only the newest commit and misses a failure on an earlier one.
-          const response: Response = await rest(
+          const answer: Result<Response> = await rest(
             base + '/actions/runs?branch=' + encodeURIComponent(branch) + '&exclude_pull_requests=true&per_page=50',
             'Actions',
           );
-          const runs: unknown = (await response.json()).workflow_runs;
-          if (!Array.isArray(runs)) throw Error('GitHub returned an unexpected response.');
-          return { ciStatus: core.ciSummary(runs), ciRefreshed: new Date().toISOString() };
+          if (!answer.ok) return answer;
+          const { workflow_runs: listed }: Runs = await body(answer.value);
+          const runs: core.WorkflowRun[] | null = complete(core.objectsOf(listed)?.map(workflowRun));
+          return runs ? ok({ ciStatus: core.ciSummary(runs), ciRefreshed: new Date().toISOString() }) : unexpected;
         }),
       );
     }
     if (registryName === 'none') {
       tasks.push(
-        attempt('Registry detection', async (): Promise<Patch> => {
-          const files: queries.Group<'files'> = group('files', 'Contents');
+        collect('Registry detection', async (): Promise<Result<Patch>> => {
+          const files: Result<queries.Group<'files'>> = group('files', 'Contents');
+          if (!files.ok) return files;
           const text = (file: queries.Group<'files'>['npm']): string => (file && 'text' in file && file.text) || '';
-          return (await registries.detect(slug, text(files.npm), text(files.composer), warn)) ?? {};
+          const { npm, composer }: queries.Group<'files'> = files.value;
+          const found: Result<DetectedPackage | null> = await registries.detect(
+            slug,
+            { npm: text(npm), composer: text(composer) },
+            warn,
+          );
+          return found.ok ? ok(found.value ?? {}) : found;
         }),
       );
     } else if (repo.packageName) {
       const name: string = repo.packageName;
       tasks.push(
-        attempt(
+        collect(
           registryName === 'npm' ? 'npm' : 'Packagist',
-          async (): Promise<Patch> => (await registries.known(registryName, name, warn)) ?? {},
+          (): Promise<Result<Patch>> => registries.known(registryName, name, warn),
         ),
       );
     }
     // GitHub offers no alerts for archived repositories and always answers 403.
     if (options.security && !(patch.archived ?? repo.archived)) {
       tasks.push(
-        attempt('Dependabot', async (): Promise<Patch> => {
-          const items: Alert[] = await openAlerts(base);
-          return {
-            dependabotOpen: items.length,
+        collect('Dependabot', async (): Promise<Result<Patch>> => {
+          const alerts: Result<Alert[]> = await openAlerts(base);
+          if (!alerts.ok) return alerts;
+          return ok({
+            dependabotOpen: alerts.value.length,
             securityRefreshed: new Date().toISOString(),
-            severeAlerts: items.filter((item: Alert): boolean =>
-              ['high', 'critical'].includes(
-                item.security_advisory?.severity ?? item.security_vulnerability?.severity ?? '',
-              ),
+            severeAlerts: alerts.value.filter((alert: Alert): boolean =>
+              ['high', 'critical'].includes(severityOf(alert)),
             ).length,
-          };
+          });
         }),
       );
     }
     await Promise.all(tasks);
     if (Object.keys(patch).length) patch.refreshed = new Date().toISOString();
-    return { patch, warnings, permissions: [...permissions], rateLimited };
+    return refreshed();
   }
 
-  // When the issues or PRs of the last weeks were opened, and by whom. Reads the newest first, until the weeks are complete or
-  // the limit of a list is reached.
-  async function opened(repo: Refreshable, kind: OpenedKind, now: number = Date.now()): Promise<core.OpenedWork> {
-    if (!token) throw Error('Connect a GitHub token first.');
+  // When the issues or PRs of the last weeks were opened, and by whom. Reads the newest first, until the weeks are
+  // complete or the limit of a list is reached.
+  async function opened(
+    repo: Refreshable,
+    kind: OpenedKind,
+    now: number = Date.now(),
+  ): Promise<Result<core.OpenedWork>> {
+    if (!token) return fail('disconnected', 'Connect a GitHub token first.');
     const [document, permission]: [OpenedQuery, string] =
       kind === 'issues' ? [queries.issuesOpened, 'Issues'] : [queries.pullsOpened, 'Pull requests'];
-    const read = async (after: string | null): Promise<OpenedPage> => {
-      const { data, errors }: Answer<queries.Opened> = await graphql(document, {
+    const start: number = core.monday(now) - core.limits.chartWeeks * core.week;
+    const items: core.DatedItem[] = [];
+    let after: string | null = null;
+    while (true) {
+      const answer: Result<Answer<queries.Opened>> = await graphql(document, {
         owner: repo.owner,
         name: repo.name,
         after,
       });
-      if (errors[0]) throw failure(errors[0], permission);
-      if (!data?.repository) throw Error('GitHub returned an unexpected response.');
+      if (!answer.ok) return answer;
+      const { data, errors }: Answer<queries.Opened> = answer.value;
+      if (errors[0]) return failure(errors[0], permission);
+      if (!data?.repository) return unexpected;
       // GraphQL follows renames, so a reused name can lead to a different repository than the stored one.
       if (repo.githubId && core.cleanNumber(data.repository.fullDatabaseId) !== repo.githubId)
-        throw Error('this name now belongs to a different repository.');
+        return fail('other', 'this name now belongs to a different repository.');
       const { nodes, pageInfo }: Connection<core.DatedItem> = data.repository.page;
-      if (!nodes || nodes.includes(null) || (pageInfo.hasNextPage && !(nodes.length && pageInfo.endCursor)))
-        throw Error('GitHub returned an incomplete list.');
-      return { nodes: nodes as core.DatedItem[], pageInfo };
-    };
-    const start: number = core.monday(now) - core.limits.chartWeeks * core.week;
-    let page: OpenedPage = await read(null);
-    const items: core.DatedItem[] = page.nodes;
-    while (page.pageInfo.hasNextPage && items.length < maxItems && Date.parse(items.at(-1)!.createdAt) >= start) {
-      page = await read(page.pageInfo.endCursor);
-      items.push(...page.nodes);
+      const read: core.DatedItem[] | null = complete(nodes);
+      if (!read || (pageInfo.hasNextPage && !(read.length && pageInfo.endCursor))) return incomplete;
+      items.push(...read);
+      const oldest: core.DatedItem | undefined = items.at(-1);
+      if (!pageInfo.hasNextPage || items.length >= maxItems || !oldest || Date.parse(oldest.createdAt) < start)
+        return ok(core.openedWeeks(items, !pageInfo.hasNextPage, now));
+      after = pageInfo.endCursor;
     }
-    return core.openedWeeks(items, !page.pageInfo.hasNextPage, now);
   }
   return { verify, refresh, refreshMany, syncOwned, importPublic, opened };
 }

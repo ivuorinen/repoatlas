@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { present } from './support.ts';
 
 test('generated HTML contains matching CSP hashes and no template markers', async (): Promise<void> => {
   const html: string = await readFile(new URL('../dist/index.html', import.meta.url), 'utf8');
@@ -19,10 +20,12 @@ test('generated HTML contains matching CSP hashes and no template markers', asyn
 
 test('the security policy allows exactly the address the page came from, the six public hosts and the embedded worker', async (): Promise<void> => {
   const html: string = await readFile(new URL('../dist/index.html', import.meta.url), 'utf8');
-  const policy: string = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(html)![1]!;
-  const connect: string[] = policy
-    .split('; ')
-    .find((directive: string): boolean => directive.startsWith('connect-src '))!
+  const policy: string = present(
+    present(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(html))[1],
+  );
+  const connect: string[] = present(
+    policy.split('; ').find((directive: string): boolean => directive.startsWith('connect-src ')),
+  )
     .split(' ')
     .slice(1);
   assert.deepEqual(connect, [

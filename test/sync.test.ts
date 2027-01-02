@@ -14,18 +14,24 @@ import {
 import { openStore, type Store, type Contents } from '../src/store.ts';
 import type { Group, Metrics } from '../src/queries.ts';
 import * as core from '../src/core.ts';
+import { fail, ok, type Done, type Failed, type Failure, type Result } from '../src/result.ts';
+import {
+  asked,
+  authorization,
+  failsAs,
+  present,
+  response,
+  unwrap,
+  type Asked,
+  type Call,
+  type Fields,
+} from './support.ts';
 
 type Node = Group<'meta'>;
 type Item = NonNullable<NonNullable<Group<'issues'>['issues']['nodes']>[number]>;
-interface Call {
-  url: string;
-  options: RequestInit & { headers: Record<string, string> };
-}
 interface Page<Item> extends Connection<Item> {
   nodes: Item[];
 }
-const response = (data: unknown, status: number = 200, headers: Record<string, string> = {}): Response =>
-  new Response(JSON.stringify(data), { status, headers });
 const remote = (id: number, name: string, extra: Partial<Node> = {}): Node => ({
   fullDatabaseId: String(id),
   name,
@@ -47,7 +53,7 @@ const remote = (id: number, name: string, extra: Partial<Node> = {}): Node => ({
   parent: null,
   ...extra,
 });
-const local = (id: number, name: string, extra: object = {}): core.Repo =>
+const local = (id: number, name: string, extra: Fields = {}): core.Repo =>
   core.normalizeRepo({
     githubId: id,
     owner: 'example',
@@ -76,11 +82,12 @@ const queryError = (
 interface SyncRun extends SyncResult {
   repositories: core.Repo[];
 }
-type Sync = (repos: core.Repo[], account: string, options?: RefreshOptions) => Promise<SyncRun>;
+type Sync = (repos: core.Repo[], account: string, options?: RefreshOptions) => Promise<Result<SyncRun>>;
+// `synced` is a sync that has to succeed.
 interface Mock {
   calls: Call[];
   queries: string[];
-  client: { syncOwned: Sync };
+  client: { syncOwned: Sync; synced: (...args: Parameters<Sync>) => Promise<SyncRun> };
 }
 // How GitHub answers the metrics query of one repository.
 interface Remote {
@@ -90,10 +97,6 @@ interface Remote {
   alerts?: object[];
   errors?: ApiError[];
 }
-interface GraphqlRequest {
-  query: string;
-  variables: { name: string; after: string | null };
-}
 // Runs a sync on a new database that holds `repos`, and returns what is saved afterwards.
 async function sync(
   client: GitHubClient,
@@ -101,13 +104,13 @@ async function sync(
   account: string,
   options?: RefreshOptions,
   opened: (_store: Store) => void = (_store: Store): void => {},
-): Promise<SyncRun> {
+): Promise<Result<SyncRun>> {
   globalThis.indexedDB = new IDBFactory();
-  const store: Store = await openStore((): Contents => ({ repos, accounts: [] }));
+  const store: Store = unwrap(await openStore((): Done<Contents> => ok({ repos, accounts: [] })));
   opened(store);
   try {
-    const result: SyncResult = await client.syncOwned(store, account, options);
-    return { ...result, repositories: await store.all() };
+    const result: Result<SyncResult> = await client.syncOwned(store, account, options);
+    return result.ok ? ok({ ...result.value, repositories: unwrap(await store.all()) }) : result;
   } finally {
     store.close();
   }
@@ -119,26 +122,26 @@ function mock(
   pages: (Node[] | Response)[],
   direct: Record<string, Node | Response | { errors: readonly ApiError[] }> = {},
   metrics: Record<string, Remote> = {},
-  meanwhile: (operation: string, name: string, store: Store) => unknown = (): void => {},
+  meanwhile: (operation: string, name: string, store: Store) => void | Promise<void> = (): void => {},
 ): Mock {
   const calls: Call[] = [];
   const queries: string[] = [];
   let store: Store;
   const fetcher = async (input: string | URL | Request, options?: RequestInit): Promise<Response> => {
-    const call: Call = { url: String(input), options } as Call;
+    const call: Call = { url: String(input), options: options ?? {} };
     calls.push(call);
     const parsed: URL = new URL(call.url);
     if (parsed.pathname.endsWith('/dependabot/alerts'))
-      return response(metrics[parsed.pathname.split('/')[3]!]?.alerts ?? []);
+      return response(metrics[parsed.pathname.split('/')[3] ?? '']?.alerts ?? []);
     if (parsed.pathname.endsWith('/actions/runs')) return response({ workflow_runs: [] });
     if (parsed.pathname !== '/graphql') throw Error('Unexpected request: ' + call.url);
-    const { query, variables }: GraphqlRequest = JSON.parse(String(call.options.body));
-    const operation: string = /^query (\w+)/.exec(query)![1]!;
+    const { operation, variables }: Asked = asked(call);
+    const name: string = core.textOf(variables.name);
     queries.push(operation);
-    await meanwhile(operation, variables.name, store);
+    await meanwhile(operation, name, store);
     if (operation === 'Owned') {
       const index: number = variables.after === null ? 0 : Number(variables.after);
-      const page: Node[] | Response = pages[index]!;
+      const page: Node[] | Response = present(pages[index]);
       if (page instanceof Response) return page;
       return response({
         data: {
@@ -152,7 +155,7 @@ function mock(
       });
     }
     if (operation === 'Lookup') {
-      const value: Node | Response | { errors: readonly ApiError[] } | undefined = direct[variables.name];
+      const value: Node | Response | { errors: readonly ApiError[] } | undefined = direct[name];
       if (value instanceof Response) return value;
       if (value && 'errors' in value) return response({ data: { repository: null }, ...value });
       return value
@@ -164,11 +167,11 @@ function mock(
     }
     if (operation !== 'Metrics') throw Error('Unexpected query: ' + operation);
     const {
-      metadata = remote(999, variables.name),
+      metadata = remote(999, name),
       issues = 0,
       branch = 'main',
       errors = [],
-    }: Partial<Remote> = metrics[variables.name] ?? {};
+    }: Partial<Remote> = metrics[name] ?? {};
     const data: Metrics = {
       meta: metadata,
       issues: {
@@ -182,14 +185,16 @@ function mock(
     return response({ data, errors });
   };
   const client: GitHubClient = createClient('secret', fetcher);
+  const syncOwned: Sync = (repos: core.Repo[], account: string, options?: RefreshOptions): Promise<Result<SyncRun>> =>
+    sync(client, repos, account, options, (opened: Store): void => {
+      store = opened;
+    });
   return {
     calls,
     queries,
     client: {
-      syncOwned: (repos: core.Repo[], account: string, options?: RefreshOptions): Promise<SyncRun> =>
-        sync(client, repos, account, options, (opened: Store): void => {
-          store = opened;
-        }),
+      syncOwned,
+      synced: async (...args: Parameters<Sync>): Promise<SyncRun> => unwrap(await syncOwned(...args)),
     },
   };
 }
@@ -203,15 +208,15 @@ test('imports all pages for the connected owner and recommends using refreshed m
       two: { metadata: remote(2, 'two'), alerts: [{ security_advisory: { severity: 'critical' } }] },
     },
   );
-  const result: SyncRun = await client.syncOwned([], 'example', { security: true });
+  const result: SyncRun = await client.synced([], 'example', { security: true });
   assert.equal(result.summary.added, 2);
   assert.equal(result.summary.metricsUpdated, 2);
-  assert.equal(result.repositories.find((r: core.Repo): boolean => r.name === 'one')!.decision, 'FOCUS');
-  assert.equal(result.repositories.find((r: core.Repo): boolean => r.name === 'two')!.decision, 'FOCUS');
+  assert.equal(present(result.repositories.find((r: core.Repo): boolean => r.name === 'one')).decision, 'FOCUS');
+  assert.equal(present(result.repositories.find((r: core.Repo): boolean => r.name === 'two')).decision, 'FOCUS');
   assert.ok(
     calls.every(
       (call: Call): boolean =>
-        call.url.startsWith('https://api.github.com/') && call.options.headers.Authorization === 'Bearer secret',
+        call.url.startsWith('https://api.github.com/') && authorization(call) === 'Bearer secret',
     ),
   );
 });
@@ -226,46 +231,46 @@ test('renames preserve decisions and notes and new repositories with reused name
       old: { metadata: remote(2, 'old') },
     },
   );
-  const { repositories, summary }: SyncRun = await client.syncOwned([old], 'example');
-  const renamed: core.Repo = repositories.find((r: core.Repo): boolean => r.githubId === 1)!;
+  const { repositories, summary }: SyncRun = await client.synced([old], 'example');
+  const renamed: core.Repo = present(repositories.find((r: core.Repo): boolean => r.githubId === 1));
   assert.equal(renamed.name, 'renamed');
   assert.equal(renamed.notes, 'Keep my notes');
   assert.equal(renamed.decision, 'KEEP');
   assert.equal(renamed.decisionSource, 'manual');
   assert.equal(summary.added, 1);
-  assert.equal(repositories.find((r: core.Repo): boolean => r.githubId === 2)!.name, 'old');
+  assert.equal(present(repositories.find((r: core.Repo): boolean => r.githubId === 2)).name, 'old');
   assert.equal(old.name, 'old');
 });
 
 test('missing repositories leave normal views, retain notes, and restore on reappearance', async (): Promise<void> => {
   const old: core.Repo = local(1, 'gone');
   const { client }: Mock = mock([[]]);
-  const result: SyncRun = await client.syncOwned([old], 'example');
+  const result: SyncRun = await client.synced([old], 'example');
   assert.equal(result.summary.unavailable, 1);
-  assert.equal(result.repositories[0]!.notes, 'Keep my notes');
+  assert.equal(present(result.repositories[0]).notes, 'Keep my notes');
   assert.equal(core.selectRepos(result.repositories).length, 0);
   const restoredClient: Mock['client'] = mock(
     [[remote(1, 'gone')]],
     {},
     { gone: { metadata: remote(1, 'gone') } },
   ).client;
-  const restored: SyncRun = await restoredClient.syncOwned(result.repositories, 'example');
+  const restored: SyncRun = await restoredClient.synced(result.repositories, 'example');
   assert.equal(restored.summary.restored, 1);
-  assert.equal(restored.repositories[0]!.unavailable, false);
-  assert.equal(restored.repositories[0]!.notes, 'Keep my notes');
+  assert.equal(present(restored.repositories[0]).unavailable, false);
+  assert.equal(present(restored.repositories[0]).notes, 'Keep my notes');
 });
 
 test('permission failures and incomplete pagination never remove existing entries', async (): Promise<void> => {
   const old: core.Repo = local(1, 'private');
   const denied: Mock['client'] = mock([[]], { private: response({}, 403) }).client;
-  const result: SyncRun = await denied.syncOwned([old], 'example');
-  assert.equal(result.repositories[0]!.unavailable, false);
+  const result: SyncRun = await denied.synced([old], 'example');
+  assert.equal(present(result.repositories[0]).unavailable, false);
   assert.equal(result.warnings.length, 1);
   const broken: Mock['client'] = mock([[remote(2, 'new')], response({}, 403)]).client;
-  await assert.rejects((): Promise<SyncRun> => broken.syncOwned([old], 'example'), /permissions or rate limits/);
+  failsAs(await broken.syncOwned([old], 'example'), 'other', /permissions or rate limits/);
   assert.equal(old.unavailable, false);
   const duplicate: Mock['client'] = mock([[remote(2, 'new')], [remote(2, 'new')]]).client;
-  await assert.rejects((): Promise<SyncRun> => duplicate.syncOwned([old], 'example'), /changed during pagination/);
+  failsAs(await duplicate.syncOwned([old], 'example'), 'other', /changed during pagination/);
 });
 
 test('a recreated repository does not inherit the deleted repository decision or notes', async (): Promise<void> => {
@@ -275,21 +280,21 @@ test('a recreated repository does not inherit the deleted repository decision or
     { same: remote(2, 'same') },
     { same: { metadata: remote(2, 'same') } },
   );
-  const result: SyncRun = await client.syncOwned([old], 'example');
+  const result: SyncRun = await client.synced([old], 'example');
   assert.equal(result.repositories.length, 2);
-  assert.equal(result.repositories.find((r: core.Repo): boolean => r.githubId === 1)!.unavailable, true);
-  assert.equal(result.repositories.find((r: core.Repo): boolean => r.githubId === 2)!.notes, '');
-  assert.notEqual(result.repositories.find((r: core.Repo): boolean => r.githubId === 2)!.decision, 'ARCHIVE');
+  assert.equal(present(result.repositories.find((r: core.Repo): boolean => r.githubId === 1)).unavailable, true);
+  assert.equal(present(result.repositories.find((r: core.Repo): boolean => r.githubId === 2)).notes, '');
+  assert.notEqual(present(result.repositories.find((r: core.Repo): boolean => r.githubId === 2)).decision, 'ARCHIVE');
 });
 
 test('archived GitHub repositories override previous decisions', async (): Promise<void> => {
   const old: core.Repo = local(1, 'archived');
   const archived: Node = remote(1, 'archived', { isArchived: true });
   const { client }: Mock = mock([[archived]], {}, { archived: { metadata: archived } });
-  const result: SyncRun = await client.syncOwned([old], 'example');
-  assert.equal(result.repositories[0]!.decision, 'ARCHIVE');
+  const result: SyncRun = await client.synced([old], 'example');
+  assert.equal(present(result.repositories[0]).decision, 'ARCHIVE');
   assert.equal(result.summary.decisionsChanged, 1);
-  assert.equal(result.repositories[0]!.decisionHistory.at(-1)!.decision, 'KEEP');
+  assert.equal(present(present(result.repositories[0]).decisionHistory.at(-1)).decision, 'KEEP');
 });
 
 const recent = (): string => new Date().toISOString();
@@ -304,7 +309,7 @@ test('sync records repository type without writing stars', async (): Promise<voi
     stargazerCount: 9,
   });
   const old: core.Repo = local(1, 'one', { stars: 3, ownerStarred: true, metricsAttemptedAt: recent() });
-  const repo: core.Repo = (await mock([[listed]]).client.syncOwned([old], 'example')).repositories[0]!;
+  const repo: core.Repo = present((await mock([[listed]]).client.synced([old], 'example')).repositories[0]);
   assert.deepEqual([repo.stars, repo.ownerStarred], [3, true]);
   assert.deepEqual(
     [repo.visibility, repo.fork, repo.template, repo.license, repo.topics],
@@ -314,7 +319,7 @@ test('sync records repository type without writing stars', async (): Promise<voi
 
 test('sync passes Dependabot and CI options to each refresh', async (): Promise<void> => {
   const { client, calls }: Mock = mock([[remote(1, 'one')]], {}, { one: { metadata: remote(1, 'one') } });
-  await client.syncOwned([], 'example', { security: true, ci: true });
+  await client.synced([], 'example', { security: true, ci: true });
   assert.ok(calls.some((call: Call): boolean => call.url.includes('/repos/example/one/dependabot/alerts')));
   assert.ok(calls.some((call: Call): boolean => call.url.includes('/repos/example/one/actions/runs?branch=main')));
 });
@@ -339,9 +344,9 @@ test('sync recommends with the star threshold of the whole portfolio', async ():
   });
   const portfolio: core.Repo[] = [quiet, ...others];
   const { repositories }: SyncRun = await mock([
-    portfolio.map((item: core.Repo): Node => remote(item.githubId!, item.name)),
-  ]).client.syncOwned(portfolio, 'example');
-  assert.equal(repositories.find((item: core.Repo): boolean => item.name === 'quiet')!.decision, 'ARCHIVE');
+    portfolio.map((item: core.Repo): Node => remote(present(item.githubId), item.name)),
+  ]).client.synced(portfolio, 'example');
+  assert.equal(present(repositories.find((item: core.Repo): boolean => item.name === 'quiet')).decision, 'ARCHIVE');
 });
 
 test('a renamed repository found by lookup keeps its notes and decision', async (): Promise<void> => {
@@ -354,12 +359,12 @@ test('a renamed repository found by lookup keeps its notes and decision', async 
     metricsAttemptedAt: recent(),
   });
   const { client, queries }: Mock = mock([[remote(1, 'renamed')]], { old: remote(1, 'renamed') });
-  const { repositories, summary, warnings }: SyncRun = await client.syncOwned([old], 'example');
+  const { repositories, summary, warnings }: SyncRun = await client.synced([old], 'example');
   assert.deepEqual(warnings, []);
   assert.equal(repositories.length, 1);
   const [repo]: core.Repo[] = repositories;
   assert.deepEqual(
-    [repo!.id, repo!.name, repo!.notes, repo!.decision, repo!.unavailable],
+    [present(repo).id, present(repo).name, present(repo).notes, present(repo).decision, present(repo).unavailable],
     ['gh-1', 'renamed', 'Keep my notes', 'MAINTAIN', false],
   );
   assert.deepEqual([summary.added, summary.refreshed, summary.unavailable], [0, 1, 0]);
@@ -374,7 +379,7 @@ test('an old name of a repository that has its own entry is kept with a warning'
   const current: core.Repo = local(1, 'renamed', { metricsAttemptedAt: recent() });
   const { repositories, warnings }: SyncRun = await mock([[remote(1, 'renamed')]], {
     old: remote(1, 'renamed'),
-  }).client.syncOwned([old, current], 'example');
+  }).client.synced([old, current], 'example');
   assert.deepEqual(
     repositories.map((repo: core.Repo): (string | boolean)[] => [repo.id, repo.notes, repo.unavailable]),
     [
@@ -391,11 +396,11 @@ test('only an explicit NOT_FOUND marks an entry unavailable', async (): Promise<
     [response({ data: { repository: null } }), /unexpected response/],
     [response({}, 502), /could not finish/],
   ] as const) {
-    const { repositories, summary, warnings }: SyncRun = await mock([[]], { kept: reply }).client.syncOwned(
+    const { repositories, summary, warnings }: SyncRun = await mock([[]], { kept: reply }).client.synced(
       [local(1, 'kept', { metricsAttemptedAt: recent() })],
       'example',
     );
-    assert.equal(repositories[0]!.unavailable, false);
+    assert.equal(present(repositories[0]).unavailable, false);
     assert.equal(summary.unavailable, 0);
     assert.match(warnings.join(), warned);
   }
@@ -410,7 +415,7 @@ test('an error on a later list page changes nothing', async (): Promise<void> =>
     errors: [queryError('FORBIDDEN', 'viewer')],
   });
   const { client, queries }: Mock = mock([[remote(2, 'two')], partial]);
-  await assert.rejects((): Promise<SyncRun> => client.syncOwned([old], 'example'), /Metadata/);
+  failsAs(await client.syncOwned([old], 'example'), 'refused', /Metadata/);
   assert.deepEqual(queries, ['Owned', 'Owned']);
   assert.equal(old.unavailable, false);
 });
@@ -424,7 +429,7 @@ test('the sync warning names each missing permission once', async (): Promise<vo
     [[remote(1, 'one'), remote(2, 'two')]],
     {},
     { one: failing(1, 'one'), two: failing(2, 'two') },
-  ).client.syncOwned([], 'example');
+  ).client.synced([], 'example');
   assert.deepEqual(metrics, {
     asked: ['gh-1', 'gh-2'],
     failed: ['gh-1', 'gh-2'],
@@ -436,7 +441,7 @@ test('the sync warning names each missing permission once', async (): Promise<vo
 test('a sync names the repositories it read and those it could not read completely', async (): Promise<void> => {
   const fresh: Partial<core.Repo> = { metricsAttemptedAt: new Date().toISOString() };
   const repos: core.Repo[] = [local(1, 'one'), local(2, 'two', fresh), local(3, 'three')];
-  const pages: Node[][] = [repos.map((repo: core.Repo): Node => remote(repo.githubId!, repo.name))];
+  const pages: Node[][] = [repos.map((repo: core.Repo): Node => remote(present(repo.githubId), repo.name))];
   const failing: Remote = {
     metadata: remote(3, 'three'),
     errors: [queryError('INTERNAL', 'issues', 'Something went wrong.')],
@@ -445,23 +450,26 @@ test('a sync names the repositories it read and those it could not read complete
     pages,
     {},
     { one: { metadata: remote(1, 'one') }, three: failing },
-  ).client.syncOwned(repos, 'example');
+  ).client.synced(repos, 'example');
   assert.deepEqual(metrics, {
     asked: ['gh-1', 'gh-3'],
     failed: ['gh-3'],
     reason: 'External issues: Something went wrong.',
   });
-  const none: SyncRun = await mock(pages).client.syncOwned(
+  const none: SyncRun = await mock(pages).client.synced(
     repos.map((repo: core.Repo): core.Repo => ({ ...repo, ...fresh })),
     'example',
   );
   assert.deepEqual(none.metrics, { asked: [], failed: [], reason: '' });
 });
 
-const change = (store: Store, id: string, fields: object): Promise<core.Repo[]> =>
-  store.update((repos: readonly core.Repo[]): core.Repo[] =>
-    repos.map((repo: core.Repo): core.Repo => (repo.id === id ? { ...repo, ...fields } : repo)),
+const change = async (store: Store, id: string, fields: Partial<core.Repo>): Promise<void> => {
+  unwrap(
+    await store.update((repos: readonly core.Repo[]): core.Repo[] =>
+      repos.map((repo: core.Repo): core.Repo => (repo.id === id ? { ...repo, ...fields } : repo)),
+    ),
   );
+};
 
 test('what the user changes during a sync survives it', async (): Promise<void> => {
   const at: string = '2026-12-01T00:00:00Z';
@@ -506,20 +514,20 @@ test('what the user changes during a sync survives it', async (): Promise<void> 
       if (name === 'repackaged') await change(store, 'gh-4', { packageName: 'new-name', registryDownloads: null });
     },
   );
-  const { repositories, summary }: SyncRun = await client.syncOwned(start, 'example');
+  const { repositories, summary }: SyncRun = await client.synced(start, 'example');
   const find = (id: string): core.Repo | undefined => repositories.find((repo: core.Repo): boolean => repo.id === id);
-  assert.deepEqual([find('gh-1')!.notes, find('gh-1')!.openIssues], ['New', 2]);
+  assert.deepEqual([present(find('gh-1')).notes, present(find('gh-1')).openIssues], ['New', 2]);
   assert.deepEqual(
-    [find('gh-2')!.decision, find('gh-2')!.decisionSource, find('gh-2')!.openIssues],
+    [present(find('gh-2')).decision, present(find('gh-2')).decisionSource, present(find('gh-2')).openIssues],
     ['FOCUS', 'manual', 2],
   );
   assert.equal(find('gh-3'), undefined);
   assert.deepEqual(
-    [find('gh-4')!.packageName, find('gh-4')!.registryDownloads, find('gh-4')!.openIssues],
+    [present(find('gh-4')).packageName, present(find('gh-4')).registryDownloads, present(find('gh-4')).openIssues],
     ['new-name', null, 2],
   );
   assert.equal(find('gh-5'), undefined, 'removed before the list was saved');
-  assert.deepEqual([find('gh-6')!.notes, find('gh-6')!.unavailable], ['New', true]);
+  assert.deepEqual([present(find('gh-6')).notes, present(find('gh-6')).unavailable], ['New', true]);
   assert.equal(summary.added, 0);
 });
 
@@ -537,7 +545,7 @@ test('a sync that stops halfway keeps the repositories it had finished', async (
     ),
     async (operation: string, _name: string, store: Store): Promise<void> => {
       if (operation !== 'Metrics' || ++answered < 4) return;
-      const saved: core.Repo[] = await store.all();
+      const saved: core.Repo[] = unwrap(await store.all());
       assert.equal(saved.length, 5);
       assert.ok(saved.filter((repo: core.Repo): boolean => repo.openIssues === 1).length >= 1);
       assert.ok(
@@ -547,11 +555,9 @@ test('a sync that stops halfway keeps the repositories it had finished', async (
       store.close();
     },
   );
-  await assert.rejects(client.syncOwned([], 'example'));
-  const store: Store = await openStore((): never => {
-    throw Error('The database is gone.');
-  });
-  const saved: core.Repo[] = await store.all();
+  failsAs(await client.syncOwned([], 'example'), 'storage', /./);
+  const store: Store = unwrap(await openStore((): Failed => fail('storage', 'The database is gone.')));
+  const saved: core.Repo[] = unwrap(await store.all());
   store.close();
   assert.equal(saved.length, 5);
   const finished: core.Repo[] = saved.filter((repo: core.Repo): boolean => repo.openIssues === 1);
@@ -561,12 +567,15 @@ test('a sync that stops halfway keeps the repositories it had finished', async (
 test('an entry that is already unavailable is not looked up again', async (): Promise<void> => {
   const gone: core.Repo = local(1, 'gone', { metricsAttemptedAt: recent() });
   const first: Mock = mock([[]]);
-  const { repositories }: SyncRun = await first.client.syncOwned([gone], 'example');
+  const { repositories }: SyncRun = await first.client.synced([gone], 'example');
   assert.deepEqual(first.queries, ['Owned', 'Lookup']);
   const second: Mock = mock([[]]);
-  const result: SyncRun = await second.client.syncOwned(repositories, 'example');
+  const result: SyncRun = await second.client.synced(repositories, 'example');
   assert.deepEqual(second.queries, ['Owned']);
-  assert.deepEqual([result.repositories[0]!.unavailable, result.summary.unavailable, result.warnings], [true, 0, []]);
+  assert.deepEqual(
+    [present(result.repositories[0]).unavailable, result.summary.unavailable, result.warnings],
+    [true, 0, []],
+  );
 });
 
 test('two entries added by hand that turn out to be one repository are both kept', async (): Promise<void> => {
@@ -574,7 +583,7 @@ test('two entries added by hand that turn out to be one repository are both kept
     core.normalizeRepo({ owner: 'example', name, notes: name, metricsAttemptedAt: recent() });
   const { repositories, warnings }: SyncRun = await mock([[remote(1, 'renamed')]], {
     old: remote(1, 'renamed'),
-  }).client.syncOwned([manual('old'), manual('renamed')], 'example');
+  }).client.synced([manual('old'), manual('renamed')], 'example');
   assert.deepEqual(
     repositories.map((repo: core.Repo): string[] => [repo.id, repo.notes]),
     [
@@ -606,7 +615,7 @@ interface PublicRepo {
   topics: string[];
 }
 interface ImportRun {
-  summary: ImportResult | string;
+  summary: Result<ImportResult>;
   calls: Call[];
   repositories: core.Repo[];
 }
@@ -652,7 +661,7 @@ async function importPublic(
   const client: GitHubClient = createClient(
     '',
     async (input: URL | RequestInfo, options: RequestInit | undefined): Promise<Response> => {
-      calls.push({ url: String(input), options } as Call);
+      calls.push({ url: String(input), options: options ?? {} });
       const url: URL = new URL(String(input));
       if (
         url.pathname !== '/users/example/repos' ||
@@ -661,7 +670,7 @@ async function importPublic(
       )
         return response({ message: 'Not Found' }, 404);
       const page: number = Number(url.searchParams.get('page') ?? 1);
-      const answer: Response | object[] = pages[page - 1]!;
+      const answer: Response | object[] = present(pages[page - 1]);
       if (answer instanceof Response) return answer;
       return response(
         answer,
@@ -678,13 +687,11 @@ async function importPublic(
     },
   );
   globalThis.indexedDB = new IDBFactory();
-  const store: Store = await openStore((): Contents => ({ repos, accounts: [] }));
+  const store: Store = unwrap(await openStore((): Done<Contents> => ok({ repos, accounts: [] })));
   try {
-    const summary: string | ImportResult = await client
-      .importPublic(store, username)
-      .catch((error: Error): string => error.message);
+    const summary: Result<ImportResult> = await client.importPublic(store, username);
     await then(store);
-    return { summary, calls, repositories: await store.all() };
+    return { summary, calls, repositories: unwrap(await store.all()) };
   } finally {
     store.close();
   }
@@ -706,12 +713,11 @@ test('an import by username reads every page without a token and saves what the 
     [],
     '@example',
   );
-  assert.deepEqual(summary, { ...nothing, added: 2 });
+  assert.deepEqual(unwrap(summary), { ...nothing, added: 2 });
   assert.equal(calls.filter((call: Call): boolean => call.url.startsWith('https://api.github.com/')).length, 2);
-  assert.ok(
-    calls.every((call: Call): boolean => !call.options.headers?.Authorization && call.options.credentials === 'omit'),
-  );
-  const [one, two]: [core.Repo, core.Repo] = repositories as [core.Repo, core.Repo];
+  assert.ok(calls.every((call: Call): boolean => authorization(call) === null && call.options.credentials === 'omit'));
+  const one: core.Repo = present(repositories[0]);
+  const two: core.Repo = present(repositories[1]);
   assert.deepEqual(
     [
       one.id,
@@ -747,28 +753,27 @@ test('an import by username that cannot be read completely saves nothing and say
       'X-RateLimit-Reset': String(reset / 1000),
     });
   const time: string = new Date(reset).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
-  for (const [pages, name, message] of [
-    [[[publicRepo(1, 'renamed')], response({}, 500)], 'example', /HTTP 500/],
+  const cases: [pages: (object[] | Response)[], name: string, kind: Failure['kind'], message: RegExp][] = [
+    [[[publicRepo(1, 'renamed')], response({}, 500)], 'example', 'other', /HTTP 500/],
     [
       [[publicRepo(1, 'renamed')], limit()],
       'example',
+      'limited',
       RegExp('limit for requests without a token is used up. Try again after ' + time + ', or connect a token'),
     ],
-    [[response({}, 429)], 'example', /Try again later, or connect a token/],
-    [[[publicRepo(1, 'one')], [publicRepo(1, 'one')]], 'example', /changed during pagination/],
-    [[], 'nobody', /no user or organization named nobody/],
-    [[], 'example/one', /Enter a GitHub username/],
-  ] as const) {
-    const { summary, repositories }: ImportRun = await importPublic(
-      pages as unknown as (object[] | Response)[],
-      before,
-      name,
-    );
-    assert.match(String(summary), message);
-    assert.doesNotMatch(String(summary), /203\.0/);
+    [[response({}, 429)], 'example', 'limited', /Try again later, or connect a token/],
+    [[[publicRepo(1, 'one')], [publicRepo(1, 'one')]], 'example', 'other', /changed during pagination/],
+    [[[{ id: 1, name: 'renamed', owner: 'example' }]], 'example', 'invalid', /invalid repository metadata/],
+    [[], 'nobody', 'missing', /no user or organization named nobody/],
+    [[], 'example/one', 'invalid', /Enter a GitHub username/],
+  ];
+  for (const [pages, name, kind, message] of cases) {
+    const { summary, repositories }: ImportRun = await importPublic(pages, before, name);
+    const failure: Failure = failsAs(summary, kind, message);
+    assert.doesNotMatch(failure.message, /203\.0/);
     assert.deepEqual(repositories, before);
   }
-  assert.deepEqual((await importPublic([[]], before)).summary, nothing);
+  assert.deepEqual(unwrap((await importPublic([[]], before)).summary), nothing);
 });
 
 test('an import by username never marks a repository unavailable, and follows renames', async (): Promise<void> => {
@@ -785,7 +790,7 @@ test('an import by username never marks a repository unavailable, and follows re
     [[publicRepo(1, 'new-name'), publicRepo(4, 'gone'), publicRepo(5, 'by-hand')]],
     before,
   );
-  assert.deepEqual(summary, { ...nothing, refreshed: 3, restored: 1 });
+  assert.deepEqual(unwrap(summary), { ...nothing, refreshed: 3, restored: 1 });
   assert.deepEqual(
     repositories
       .map((repo: core.Repo): (string | boolean)[] => [repo.id, repo.name, repo.unavailable, repo.notes])
@@ -799,8 +804,8 @@ test('an import by username never marks a repository unavailable, and follows re
       ['gh-5', 'by-hand', false, 'Mine'],
     ],
   );
-  assert.equal(core.findRepo(repositories, 'gh-2')!.visibility, 'private');
-  assert.equal(core.findRepo(repositories, 'gh-5')!.priority, 5);
+  assert.equal(present(core.findRepo(repositories, 'gh-2')).visibility, 'private');
+  assert.equal(present(core.findRepo(repositories, 'gh-5')).priority, 5);
 });
 
 test('a known own star stays known only while the number of stars is the same', async (): Promise<void> => {
@@ -831,9 +836,9 @@ test('a later sync with a token fills in what an import by username left open', 
     },
   );
   const { repositories }: ImportRun = await importPublic([[publicRepo(1, 'one')]]);
-  assert.equal(repositories[0]!.decision, 'KEEP');
-  const result: SyncRun = await client.syncOwned(repositories, 'Example');
+  assert.equal(present(repositories[0]).decision, 'KEEP');
+  const result: SyncRun = await client.synced(repositories, 'Example');
   assert.deepEqual([result.summary.added, result.summary.refreshed, result.summary.metricsUpdated], [1, 1, 2]);
-  const one: core.Repo = result.repositories.find((repo: core.Repo): boolean => repo.name === 'one')!;
+  const one: core.Repo = present(result.repositories.find((repo: core.Repo): boolean => repo.name === 'one'));
   assert.deepEqual([one.openIssues, one.ownerStarred, one.decision], [12, true, 'FOCUS']);
 });

@@ -1,7 +1,8 @@
 engine biome(1.0)
 language js(typescript)
 
-// Everything has a written type. Biome's own rule useExplicitType leaves out most variables, parameters and callbacks.
+// Everything has a written type, and the type says what the value is. Biome's own rules refuse `any` and `!`, but
+// useExplicitType leaves out most variables, parameters and callbacks, and no rule refuses `unknown`.
 // A variable that holds a function needs none, because the function has all of its types. The language allows none in
 // for…of and for…in.
 or {
@@ -29,5 +30,11 @@ or {
   } where { register_diagnostic(span=$place, message="Write the type of the result.", severity="error") },
   JsPropertyClassMember(name=$place, property_annotation=.) where {
     register_diagnostic(span=$place, message="Write the type of this field.", severity="error")
+  },
+  TsUnknownType() as $place where {
+    register_diagnostic(span=$place, message="Write what this can be, such as JsonValue.", severity="error")
+  },
+  JsCatchDeclaration() as $place where {
+    register_diagnostic(span=$place, message="This has no type. Call attempt() instead.", severity="error")
   }
 }

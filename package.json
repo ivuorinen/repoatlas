@@ -9,19 +9,32 @@
   },
   "scripts": {
     "build": "node scripts/build.ts",
-    "types": "gql.tada generate-output && tsc",
+    "types": "gql.tada generate-output && tsc && type-coverage",
     "test": "node --test",
     "lint": "biome ci --error-on-warnings",
     "format": "biome check --write --error-on-warnings",
     "check": "npm run lint && npm run types && node scripts/build.ts --check && node --test"
   },
+  "typeCoverage": {
+    "is": 100,
+    "strict": true,
+    "ignoreFiles": [
+      "src/graphql-env.d.ts"
+    ],
+    "reportUnusedIgnore": true,
+    "showRelativePath": true
+  },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",
+    "@npm/types": "2.1.0",
     "@octokit/graphql-schema": "16.0.0",
+    "@octokit/openapi-types": "30.0.0",
     "@types/node": "22.20.8",
     "esbuild": "0.28.2",
     "fake-indexeddb": "6.2.9",
     "gql.tada": "1.11.7",
+    "type-coverage": "2.31.3",
+    "type-fest": "6.0.3",
     "typescript": "7.1.2"
   }
 }

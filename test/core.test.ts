@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as core from '../src/core.ts';
+import { present, failsAs, unwrap, type Content, type Fields } from './support.ts';
 
-const repo = (overrides: object): core.Repo => core.normalizeRepo({ owner: 'Example', name: 'project', ...overrides });
+const repo = (overrides: Fields): core.Repo => core.normalizeRepo({ owner: 'Example', name: 'project', ...overrides });
 
 test('parses GitHub URLs and rejects other hosts and paths', (): void => {
   assert.deepEqual(core.parseRepo('https://github.com/ivuorinen/example.git?tab=readme'), {
@@ -15,16 +16,20 @@ test('parses GitHub URLs and rejects other hosts and paths', (): void => {
   }
 });
 
-test('normalizes and limits imported data without retaining unknown fields', (): void => {
-  const clean: core.Repo = repo({
-    id: 'foreign',
-    priority: 99,
-    decision: 'BAD',
-    security: 'bad',
-    openIssues: -1,
-    internalUsers: '12',
-    token: 'secret',
-  });
+test('checks and limits imported data without retaining unknown fields', (): void => {
+  const clean: core.Repo = unwrap(
+    core.parseRepository({
+      owner: 'Example',
+      name: 'project',
+      id: 'foreign',
+      priority: 99,
+      decision: 'BAD',
+      security: 'bad',
+      openIssues: -1,
+      internalUsers: '12',
+      token: 'secret',
+    }),
+  );
   assert.equal(clean.id, 'example/project');
   assert.equal(clean.priority, 3);
   assert.equal(clean.decision, null);
@@ -32,10 +37,34 @@ test('normalizes and limits imported data without retaining unknown fields', ():
   assert.equal(clean.openIssues, null);
   assert.equal(clean.internalUsers, 12);
   assert.equal(Object.hasOwn(clean, 'token'), false);
-  assert.throws(
-    (): core.Repo[] => core.normalizePortfolio([clean, { ...clean, owner: 'example' }]),
-    /Duplicate repository/,
-  );
+});
+
+test('an exported file is read back as it was, also in its first form', (): void => {
+  const repos: core.Repo[] = [repo({ githubId: 1, notes: 'Mine', priority: 5 }), repo({ name: 'other' })];
+  for (const file of [{ schemaVersion: 1, repositories: repos }, { repositories: repos }, repos])
+    assert.deepEqual(unwrap(core.parseBackup(JSON.stringify(file))), repos);
+});
+
+test('a damaged file is refused with the reason', (): void => {
+  const clean: core.Repo = repo({});
+  const files: [content: Content, message: RegExp][] = [
+    ['{not json', /not valid JSON/],
+    ['', /not valid JSON/],
+    ['null', /missing the repositories list/],
+    ['5', /missing the repositories list/],
+    [{}, /missing the repositories list/],
+    [{ repositories: 5 }, /missing the repositories list/],
+    [{ schemaVersion: 2, repositories: [] }, /Unknown data format/],
+    [{ schemaVersion: '1', repositories: [] }, /Unknown data format/],
+    [[clean, null], /Invalid repository/],
+    [[clean, { owner: 'example' }], /Invalid GitHub identifier/],
+    [[clean, { owner: 5, name: {} }], /Invalid GitHub identifier/],
+    [[clean, { owner: null, name: 'app' }], /Invalid GitHub identifier/],
+    [[clean, { owner: 'example', name: null }], /Invalid GitHub identifier/],
+    [[clean, { ...clean, owner: 'example' }], /Duplicate repository/],
+  ];
+  for (const [content, message] of files)
+    failsAs(core.parseBackup(typeof content === 'string' ? content : JSON.stringify(content)), 'invalid', message);
 });
 
 test('translates unchanged legacy examples while preserving edited notes', (): void => {
@@ -124,7 +153,7 @@ test('the newest 100 dated releases are kept, and damaged ones are dropped', ():
   const { releases }: core.Repo = repo({ releases: many });
   assert.equal(releases.length, 100);
   assert.deepEqual(
-    [releases[0], releases.at(-1)!.tag],
+    [releases[0], present(releases.at(-1)).tag],
     [{ tag: 'v129', date: '2020-05-09T00:00:00.000Z', prerelease: true, downloads: 129 }, 'v30'],
   );
   assert.deepEqual(
@@ -143,8 +172,8 @@ test('the newest 100 dated releases are kept, and damaged ones are dropped', ():
     }).releases,
     [{ tag: 't'.repeat(100), date: '2026-01-01', prerelease: false, downloads: 0 }],
   );
-  for (const damaged of [undefined, null, 'v1', { length: 3 }])
-    assert.deepEqual(repo({ releases: damaged }).releases, []);
+  assert.deepEqual(repo({}).releases, []);
+  for (const damaged of [null, 'v1', { length: 3 }]) assert.deepEqual(repo({ releases: damaged }).releases, []);
 });
 
 test('work belongs to people inside the repository, to people outside it or to bots', (): void => {
@@ -600,11 +629,17 @@ test('metrics that arrive late are added only where they still apply', (): void 
   const [untouched, updated]: core.Repo[] = apply({ notes: 'New', dependents: 4 });
   assert.equal(untouched, other);
   assert.deepEqual(
-    [updated!.notes, updated!.dependents, updated!.openIssues, updated!.registryDownloads, updated!.packageDeprecated],
+    [
+      present(updated).notes,
+      present(updated).dependents,
+      present(updated).openIssues,
+      present(updated).registryDownloads,
+      present(updated).packageDeprecated,
+    ],
     ['New', 4, 3, 50, true],
   );
   for (const changes of [{ packageName: 'tool-2' }, { registry: 'packagist' }, { registry: 'none', packageName: '' }]) {
-    const repo: core.Repo = apply(changes)[1]!;
+    const repo: core.Repo = present(apply(changes)[1]);
     assert.deepEqual({ ...repo, ...changes }, repo);
     assert.deepEqual(
       [
@@ -617,23 +652,8 @@ test('metrics that arrive late are added only where they still apply', (): void 
       [3, null, null, null, ''],
     );
   }
-  assert.equal(apply({ name: 'renamed' })[1]!.openIssues, null);
+  assert.equal(present(apply({ name: 'renamed' })[1]).openIssues, null);
   assert.deepEqual(core.applyMetrics([other], read, patch), [other]);
-});
-
-test('an entry read again keeps its old object unless its content changed', (): void => {
-  const read = (openIssues: number): core.Repo[] => [
-    repo({ name: 'one', githubId: 1 }),
-    repo({ name: 'two', githubId: 2, openIssues }),
-  ];
-  const before: core.Repo[] = read(2);
-  const [same, changed, added]: core.Repo[] = core.keepUnchanged(before, [
-    ...read(3),
-    repo({ name: 'three', githubId: 3 }),
-  ]);
-  assert.equal(same, before[0]);
-  assert.equal(changed!.openIssues, 3);
-  assert.equal(added!.name, 'three');
 });
 
 test('every view has four figures about its own repositories', (): void => {
@@ -757,5 +777,5 @@ test('every view has four figures about its own repositories', (): void => {
     ['1', '—', '—', '—'],
   );
   // Like in the rules, downloads count as usage only with a registry.
-  assert.equal(shown('archive', [repo({ decision: 'ARCHIVE', registryDownloads: 5 })])[1]![1], '0');
+  assert.equal(present(shown('archive', [repo({ decision: 'ARCHIVE', registryDownloads: 5 })])[1])[1], '0');
 });

@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as core from '../src/core.ts';
+import { present, unwrap, type Fields } from './support.ts';
 
 const now: number = Date.parse('2026-12-21T12:00:00Z');
-const repo = (values: object = {}): core.Repo =>
+const repo = (values: Fields = {}): core.Repo =>
   core.normalizeRepo({
     owner: 'example',
     name: 'project',
@@ -34,7 +35,7 @@ test('retains a manual decision through routine changes and records an archive t
   const archived: core.Repo = core.reconcileDecision({ ...routine, archived: true }, now + 2000);
   assert.equal(archived.decision, 'ARCHIVE');
   assert.equal(archived.decisionSource, 'automatic');
-  assert.equal(archived.decisionHistory.at(-1)!.decision, 'KEEP');
+  assert.equal(present(archived.decisionHistory.at(-1)).decision, 'KEEP');
   const reopened: core.Repo = core.reconcileDecision({ ...archived, archived: false }, now + 3000);
   assert.equal(reopened.decision, 'FOCUS');
 });
@@ -224,8 +225,8 @@ test('becoming starred or deprecated replaces a manual decision, an undetermined
     now,
     context,
   );
-  assert.equal(base.decisionBasis!.starred, false);
-  assert.equal(base.decisionBasis!.packageDeprecated, false);
+  assert.equal(present(base.decisionBasis).starred, false);
+  assert.equal(present(base.decisionBasis).packageDeprecated, false);
   const starred: core.Repo = core.reconcileDecision({ ...base, stars: 3 }, now + 1000, context);
   assert.match(starred.decisionReason, /^The repository is now among the most-starred in the portfolio\./);
   assert.equal(starred.decisionSource, 'automatic');
@@ -264,21 +265,21 @@ test('decisions made before the new signals keep their decision and fill the new
     lastChange: '2025-01-01',
     lastPush: '2026-12-20',
   });
-  assert.equal(manual.decisionBasis!.starred, null);
-  assert.equal(manual.decisionBasis!.botPrs, null);
-  assert.equal(manual.decisionBasis!.packageDeprecated, null);
+  assert.equal(present(manual.decisionBasis).starred, null);
+  assert.equal(present(manual.decisionBasis).botPrs, null);
+  assert.equal(present(manual.decisionBasis).packageDeprecated, null);
   const kept: core.Repo = core.reconcileDecision(manual, now, context);
   assert.equal(kept.decision, 'KEEP');
   assert.equal(kept.decisionSource, 'manual');
-  assert.equal(kept.decisionBasis!.starred, true);
-  assert.equal(kept.decisionBasis!.botPrs, 12);
-  assert.equal(kept.decisionBasis!.lastCommit, '2025-01-01');
-  assert.equal(kept.decisionBasis!.lastChange, '2025-01-01');
-  assert.equal(kept.decisionBasis!.packageDeprecated, null);
+  assert.equal(present(kept.decisionBasis).starred, true);
+  assert.equal(present(kept.decisionBasis).botPrs, 12);
+  assert.equal(present(kept.decisionBasis).lastCommit, '2025-01-01');
+  assert.equal(present(kept.decisionBasis).lastChange, '2025-01-01');
+  assert.equal(present(kept.decisionBasis).packageDeprecated, null);
   const firstRead: core.Repo = core.reconcileDecision({ ...kept, packageDeprecated: true }, now + 1000, context);
   assert.equal(firstRead.decision, 'KEEP');
   assert.equal(firstRead.decisionSource, 'manual');
-  assert.equal(firstRead.decisionBasis!.packageDeprecated, true);
+  assert.equal(present(firstRead.decisionBasis).packageDeprecated, true);
   assert.equal(core.reconcileDecision(firstRead, now + 2000, context).decisionSource, 'manual');
   const quiet: core.Repo = unused({
     decision: 'KEEP',
@@ -313,7 +314,7 @@ test('the first arrival of bot counts re-runs automatic decisions once', (): voi
   const updated: core.Repo = core.reconcileDecision(automatic, now, context);
   assert.equal(updated.decision, 'MAINTAIN');
   assert.match(updated.decisionReason, /^Recommendation inputs were updated\. /);
-  assert.equal(updated.decisionBasis!.botPrs, 12);
+  assert.equal(present(updated.decisionBasis).botPrs, 12);
   assert.equal(core.reconcileDecision(updated, now + 1000, context).decisionReason, updated.decisionReason);
   const manual: core.Repo = repo({ ...automatic, decisionSource: 'manual' });
   assert.equal(core.reconcileDecision(manual, now, context).decision, 'FOCUS');
@@ -345,7 +346,7 @@ test('commit dates filled after a decision are never read as becoming inactive',
   );
   assert.equal(core.recommendDecision(refreshed, now, context).decision, 'ARCHIVE');
   // Later reconciles start from storage, as a page load does.
-  const reloaded: core.Repo = core.normalizeRepo(JSON.parse(JSON.stringify(refreshed)));
+  const reloaded: core.Repo = unwrap(core.parseRepository(JSON.parse(JSON.stringify(refreshed))));
   for (const later of [now + 2000, now + 30 * day]) {
     const next: core.Repo = core.reconcileDecision(reloaded, later, context);
     assert.equal(next.decision, 'KEEP');
@@ -386,9 +387,9 @@ test('starred status is recorded and compared only once every repository has kno
     decisionBasis: oldBasis,
   });
   const loaded: core.Repo = core.reconcileDecision(b, now, core.portfolioContext([popular, ...zeros, b]));
-  assert.equal(loaded.decisionBasis!.starred, null);
+  assert.equal(present(loaded.decisionBasis).starred, null);
   assert.equal(
-    core.setDecision(b, 'KEEP', 'manual', '', now, core.portfolioContext([popular, ...zeros, b])).decisionBasis!
+    present(core.setDecision(b, 'KEEP', 'manual', '', now, core.portfolioContext([popular, ...zeros, b])).decisionBasis)
       .starred,
     null,
   );
@@ -413,16 +414,17 @@ test('starred status is recorded and compared only once every repository has kno
     { length: 7 },
     (_: undefined, i: number): core.Repo => repo({ name: 'unread' + i, stars: 1 }),
   );
-  const first: core.Repo = core.reconcileDecision(a, now, core.portfolioContext([a, x, zeros[0]!, ...unread]));
+  const first: core.Repo = core.reconcileDecision(a, now, core.portfolioContext([a, x, present(zeros[0]), ...unread]));
   const read: core.Repo[] = unread.map((item: core.Repo): core.Repo => ({ ...item, ownerStarred: true }));
   const second: core.Repo = core.reconcileDecision(
     first,
     now + 1000,
-    core.portfolioContext([first, x, zeros[0]!, ...read]),
+    core.portfolioContext([first, x, present(zeros[0]), ...read]),
   );
   assert.deepEqual([second.decision, second.decisionSource], ['KEEP', 'manual']);
-  assert.equal(second.decisionBasis!.starred, true);
-  // A recorded "not starred" is not compared while newly added repositories are unread and the threshold is provisional.
+  assert.equal(present(second.decisionBasis).starred, true);
+  // A recorded "not starred" is not compared while newly added repositories are unread and the threshold is
+  // provisional.
   const recorded: core.Repo = core.setDecision(
     repo({ name: 'c', stars: 2, ownerStarred: false }),
     'MAINTAIN',
@@ -434,7 +436,7 @@ test('starred status is recorded and compared only once every repository has kno
       settled: true,
     },
   );
-  assert.equal(recorded.decisionBasis!.starred, false);
+  assert.equal(present(recorded.decisionBasis).starred, false);
   const kept: core.Repo = core.reconcileDecision(recorded, now + 1000, { starThreshold: 2, settled: false });
   assert.deepEqual([kept.decision, kept.decisionSource], ['MAINTAIN', 'manual']);
 });

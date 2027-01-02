@@ -1,5 +1,5 @@
-// What the list of notifications contains. Pure and without imports: a build that has to go back to an older app still needs
-// this file next to store.ts, because the database keeps what it describes.
+// What the list of notifications contains. Pure and without imports: a build that has to go back to an older app still
+// needs this file next to store.ts, because the database keeps what it describes.
 
 // What a job was asked to do, which is also what a retry asks for. `ids` are repositories whose metrics are read.
 export interface SyncTask {
@@ -24,16 +24,18 @@ export interface Notice {
   retry: Task | null;
 }
 
-// How a task ended. `ran` is missing when the message is about nothing that could fail again, and `message` is empty when there
-// is nothing to say: that still ends an earlier failure. `retry` makes it a failure; `error` marks one that cannot be repeated.
+// How a task ended. `ran` is missing when the message is about nothing that could fail again, and `message` is empty
+// when there is nothing to say: that still ends an earlier failure. `retry` makes it a failure; `error` marks one that
+// cannot be repeated.
 export interface Outcome {
-  ran?: Task;
+  ran?: Task | null;
   message: string;
   retry?: Task | null;
   error?: boolean;
 }
 
-// `id` is for a new entry. `current` turns the id of a repository into the one it has now, or undefined when it was removed.
+// `id` is for a new entry. `current` turns the id of a repository into the one it has now, or undefined when it was
+// removed.
 export interface Place {
   id: string;
   now: number;
@@ -51,9 +53,9 @@ export function newest(notices: readonly Notice[]): Notice[] {
   return [...notices].sort((a: Notice, b: Notice): number => b.at - a.at);
 }
 
-// Adds how a task ended. A sync or an import takes the place of its own earlier failure. Repositories that were just read leave
-// every failed refresh, and those that failed now join the one with the same message, so each is in one of them at most.
-// It does not matter who started the task: a button, a retry or the timer.
+// Adds how a task ended. A sync or an import takes the place of its own earlier failure. Repositories that were just
+// read leave every failed refresh, and those that failed now join the one with the same message, so each is in one of
+// them at most. It does not matter who started the task: a button, a retry or the timer.
 export function record(
   notices: readonly Notice[],
   { ran, message, retry = null, error = !!retry }: Outcome,
@@ -109,8 +111,8 @@ export function markRead(notices: readonly Notice[], id?: string): Notice[] {
   );
 }
 
-// What several retries have to do: each sync and import once, and one refresh for all repositories. The syncs come first,
-// because they can add, rename or lose repositories.
+// What several retries have to do: each sync and import once, and one refresh for all repositories. The syncs come
+// first, because they can add, rename or lose repositories.
 export function merge(tasks: readonly Task[]): Task[] {
   const once: Map<string, SyncTask | ImportTask> = new Map(
     tasks
